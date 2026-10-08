@@ -3279,7 +3279,10 @@ MusApplyVol      lda   ZmOn
                  bcc   :lp
 :no              rts
 
-MusDuck          lda   #1
+MusDuck          lda   ZmHB                 ; the heartbeat keeps the score going
+                 beq   :muta                ; through a load: no need to mute
+                 rts
+:muta            lda   #1
                  sta   MusLoadDuck
                  jmp   MusApplyVol          ; mute; do not halt (score stays in time)
 
@@ -18005,8 +18008,14 @@ RiattivaScript   ldx   CurSlot              ; what the file left in my slot
                  lda   MioDelHi
                  sta   SlotDelHi,x
 
-* the one that was thrown out finds another slot, if it was a real one
+* the one that was thrown out finds another slot, if it was a real one -
+* unless it is the disk screen's own script as it was when the game was
+* saved: that copy would wait for ever in its menu loop and light up
+* whatever object a sentence names (the seat, the bus, the gate).
                  lda   AltroStat
+                 beq   :nessunaltro
+                 lda   AltroNum
+                 cmp   MioNum
                  beq   :nessunaltro
                  lda   AltroWhere
                  bne   :nessunaltro         ; only the global ones come back
@@ -18029,10 +18038,20 @@ RiattivaScript   ldx   CurSlot              ; what the file left in my slot
 :nessunaltro     stz   RiIdx                ; now read every code back in
 :lp              ldx   RiIdx
                  cpx   CurSlot
-                 beq   :prossimo
-                 lda   SlotStat,x
-                 beq   :prossimo
-                 lda   SlotWhere,x
+                 bne   :nonmio
+                 brl   :prossimo
+:nonmio          lda   SlotStat,x
+                 bne   :vivo
+                 brl   :prossimo
+:vivo            lda   SlotNum,x            ; a second copy of the disk screen
+                 cmp   MioNum               ; script is the one that was saved
+                 bne   :altro               ; in its menu loop: it must not
+                 lda   SlotWhere,x          ; come back to life
+                 bne   :altro
+                 lda   #MORTO
+                 sta   SlotStat,x
+                 brl   :prossimo
+:altro           lda   SlotWhere,x
                  beq   :dalpool
                  lda   #MORTO               ; room and object scripts go
                  sta   SlotStat,x
