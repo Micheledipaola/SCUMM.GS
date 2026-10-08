@@ -3881,7 +3881,18 @@ ZmApplyVol       ldx   #0
 *=======================================================================
 * GS/OS answers "end of file" when more bytes are asked for than there
 * are: that is normal, only the count that actually arrived matters.
-ReadAndClose     jsl   $E100A8
+ReadAndClose     lda   ZmOn                 ; while the disk works the score
+                 beq   :leggi               ; does not tick: hold the DOC
+                 lda   MusLoadDuck          ; silent, or the last notes drone
+                 pha
+                 jsr   MusDuck
+                 jsr   :leggi
+                 pla
+                 bne   :resta               ; already ducked by a room load
+                 stz   MusLoadDuck
+                 jmp   MusApplyVol
+:resta           rts
+:leggi           jsl   $E100A8
                  dw    ReadGS
                  adrl  ReadParm
                  jsl   $E100A8

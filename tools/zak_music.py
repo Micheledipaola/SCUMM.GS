@@ -407,7 +407,7 @@ def pack_events(events, k0=None):
             ctl = v | (st[1] << 3)
             fo = doc_fo(PCJR_CLK / st[0] * WAVE_LEN)
         else:
-            ctl = 3 | (st[1] << 3) | (0x80 if st[2] == 2 else 0)
+            ctl = 3 | (min(14, st[1] + 1) << 3) | (0x80 if st[2] == 2 else 0)   # a step softer
             fo = doc_fo(2 * PCJR_CLK / st[0])
         out += struct.pack('<BBH', dt, ctl, fo)
     return bytes(out), loop_off
@@ -444,7 +444,7 @@ def lfsr_bits(feedback, n=2048):
     return out
 
 
-def lfsr_wave(feedback, n=2048, amp=56, alpha=0.45):
+def lfsr_wave(feedback, n=2048, amp=44, alpha=0.28):
     """The same noise, softened: a one-pole low-pass takes the edge off the
     hiss and a smaller swing keeps the percussion from poking out of the
     mix. 0 would halt the oscillator, so samples never go below 1."""
@@ -473,6 +473,37 @@ def wave_block():
     return square_wave() + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
 
 
+# Taste adjustments, made on the player's feedback after listening to the
+# port: sound -> (time scale, volume steps quieter, octaves up for tones).
+# The actor sounds (6-9) are the footsteps: they run on every step, so they
+# must be brief and soft. The kazoo (33) came out too low and too hasty.
+TWEAK = {
+    6: (1.0, 2, 0), 7: (1.0, 2, 0), 8: (1.0, 2, 0),
+    9: (0.45, 3, 0),
+    33: (1.5, 0, 1),
+}
+
+
+def tweak_events(n, ev, lp):
+    t = TWEAK.get(n)
+    if not t:
+        return ev, lp
+    scale, quieter, octaves = t
+    out = []
+    for tick, v, st in ev:
+        tick = int(round(tick * scale))
+        if v < 4 and st is not None:
+            dv, vol, nb = st
+            if v < 3 and octaves:
+                dv = max(MINDIV, dv >> octaves)
+            vol = min(14, vol + quieter)
+            st = (dv, vol, nb)
+        out.append((tick, v, st))
+    if lp is not None:
+        lp = int(round(lp * scale))
+    return out, lp
+
+
 def build(datadir, out, verbose=True):
     ix = Index(datadir)
     nsnd = len(ix.sounds)
@@ -495,6 +526,7 @@ def build(datadir, out, verbose=True):
                 print(f'  sound {n}: {e!r}, skipped')
             table.append((0, 0, 0, 0, 0xFFFF, 0))
             continue
+        ev, lp = tweak_events(n, ev, lp)
         pk, loff = pack_events(ev, lp)
         if lp is None:
             ltick, loff = 0xFFFF, 0
