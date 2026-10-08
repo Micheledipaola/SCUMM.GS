@@ -479,6 +479,7 @@ MainLoop         jsr   Orologio
 :avanzook        sta   TickAcc
                  jsr   MoveCamera
                  jsr   AnimActors
+                 jsr   ActorSounds
                  jsr   MoveActors
 * Animation advances on the game clock - four ticks, fifteen frames a
 * second - but repairing the picture does not. An object animating under
@@ -1155,6 +1156,7 @@ TastoGioco       sta   TastoQ
 
 * Apple-6 = F6 music on/off. Apple-7/9 music volume. Apple--/= SFX volume.
 * Carry set if the key was ours (do not send it to the scripts).
+* Each key answers with a short centred text on the sentence line.
 TastoAudio       lda   EvtModifiers
                  and   #$0100
                  beq   :no
@@ -1178,38 +1180,117 @@ TastoAudio       lda   EvtModifiers
                  eor   #1
                  sta   MusMute
                  jsr   MusApplyVol
+                 lda   #AudMOn
+                 ldx   MusMute
+                 beq   :tsay
+                 lda   #AudMOff
+:tsay            jsr   AudShow
 :ok              sec
                  rts
 :mdn             lda   MusLvl
-                 beq   :ok
+                 beq   :mdn2
                  dec   a
                  sta   MusLvl
-                 stz   MusMute
+:mdn2            stz   MusMute
                  jsr   MusApplyVol
+                 lda   #AudMDn
+                 jsr   AudShow
                  sec
                  rts
 :mup             lda   MusLvl
                  cmp   #8
-                 bcs   :ok
+                 bcs   :mup2
                  inc   a
                  sta   MusLvl
-                 stz   MusMute
+:mup2            stz   MusMute
                  jsr   MusApplyVol
+                 lda   #AudMUp
+                 jsr   AudShow
                  sec
                  rts
 :sdn             lda   SfxLvl
-                 beq   :ok
+                 beq   :sdn2
                  dec   a
                  sta   SfxLvl
+:sdn2            lda   #AudSDn
+                 jsr   AudShow
                  sec
                  rts
 :sup             lda   SfxLvl
                  cmp   #8
-                 bcs   :ok
+                 bcs   :sup2
                  inc   a
                  sta   SfxLvl
+:sup2            lda   #AudSUp
+                 jsr   AudShow
                  sec
                  rts
+
+* AudShow - A = address of a zero-ended string: it takes the place of the
+* sentence line for about a second and a half.
+AudShow          sta   AudPtr
+                 lda   #90
+                 sta   AudTimer
+                 jmp   DrawFrase
+
+* AudTick - run once per pass; when the text expires the sentence returns.
+AudTick          lda   AudTimer
+                 beq   :fine
+                 sec
+                 sbc   Elapsed
+                 bpl   :ancora
+                 lda   #0
+:ancora          sta   AudTimer
+                 bne   :fine
+                 jmp   DrawFrase
+:fine            rts
+
+* AudDraw - the centred text, called by DrawFraseReal while it lasts.
+AudDraw          lda   #COLSENTHI
+                 jsr   SetTextColor
+                 lda   AudPtr
+                 sta   zpStr
+                 lda   #^AudMOn
+                 sta   zpStr+2
+                 ldy   #0
+:len             lda   [zpStr],y
+                 and   #$00FF
+                 beq   :fine
+                 iny
+                 bra   :len
+:fine            sty   TmpW
+                 lda   #40
+                 sec
+                 sbc   TmpW
+                 bcs   :pos
+                 lda   #0
+:pos             lsr   a
+                 sta   TxtX
+                 lda   #40
+                 sta   TxtMax
+                 lda   #SENTTOP
+                 sta   TxtY
+                 inc   TxtBold
+                 jsr   DrawStrFino
+                 stz   TxtBold
+                 lda   #15
+                 jmp   SetTextColor
+
+AudMOn           asc   'Music on'
+                 hex   00
+AudMOff          asc   'Music off'
+                 hex   00
+AudMUp           asc   'Music volume up'
+                 hex   00
+AudMDn           asc   'Music volume down'
+                 hex   00
+AudSUp           asc   'Sound volume up'
+                 hex   00
+AudSDn           asc   'Sound volume down'
+                 hex   00
+AudPtr           ds    2
+TxtBold          ds    2
+AudTimer         ds    2
 
 *=======================================================================
 * DoClick - the player pressed: set up what the game expects to find
@@ -2391,8 +2472,40 @@ EStartId         cmp   #395
 :yes             sec
                  rts
 
+* ActorSounds - once per animation step. The first actor in the room whose
+* animation passed a sound command starts his sound, and every counter is
+* cleared (playActorSounds in the original: a walk cannot flood the queue).
+SndCnt           phx
+                 ldx   ActIdx
+                 inc   ActSndCnt,x
+                 plx
+                 rts
+
+ActorSounds      ldx   #0
+:lp              lda   ActSndCnt,x
+                 beq   :next
+                 lda   ActRoom,x
+                 cmp   CurRoom
+                 bne   :next
+                 lda   ActSnd,x
+                 pha
+                 ldx   #0
+:clr             stz   ActSndCnt,x
+                 inx
+                 inx
+                 cpx   #NACT*2
+                 bcc   :clr
+                 pla
+                 beq   :fine
+                 jmp   StartSndA
+:next            inx
+                 inx
+                 cpx   #NACT*2
+                 bcc   :lp
+:fine            rts
+
 hStartSound      jsr   VOB1
-                 ldx   ZmOn
+StartSndA        ldx   ZmOn
                  beq   :vecchio
                  jsr   ZmStart
                  stz   Esito
@@ -6334,7 +6447,8 @@ Orologio         PushLong #0          ; room for the result
 *=======================================================================
 * MsgTick - the message on screen lasts a while, then goes away
 *=======================================================================
-MsgTick          lda   MsgTimer
+MsgTick          jsr   AudTick
+                 lda   MsgTimer
                  beq   :fine
                  sec
                  sbc   Elapsed
@@ -7043,7 +7157,9 @@ AnimUno          rep   #$30
 :okcam           ldx   ActIdx
                  lda   ActCost,x            ; this costume's commands
                  jsr   SlotCostume
-                 bcs   :fine
+                 bcc   :cok
+                 rts
+:cok
                  jsr   BaseCostume
                  ldy   #7
                  lda   [zpStr],y
@@ -7055,7 +7171,15 @@ AnimUno          rep   #$30
                  beq   :avanti
                  and   #$7FFF
                  sta   LimbJ                ; where he is now
-                 lda   CostPos,x
+                 lda   CmdOff               ; a command with bit 7 set makes
+                 clc                        ; a sound (his footsteps)
+                 adc   LimbJ
+                 tay
+                 lda   [zpStr],y
+                 and   #$0080
+                 beq   :nosnd
+                 jsr   SndCnt
+:nosnd           lda   CostPos,x
                  and   #$8000
                  sta   LimbExtra            ; the "do not loop" bit
                  bne   :unavolta
@@ -7086,7 +7210,10 @@ AnimUno          rep   #$30
                  lda   [zpStr],y
                  and   #$007F
                  sta   TmpW
-                 lda   CmdOff
+                 cmp   #$0078               ; command $78: sound as well
+                 bne   :n78
+                 jsr   SndCnt
+:n78             lda   CmdOff
                  clc
                  adc   LimbJ
                  tay
@@ -7098,7 +7225,8 @@ AnimUno          rep   #$30
 :avanti          inc   LimbNo
                  lda   LimbNo
                  cmp   #16
-                 bcc   :arto
+                 bcs   :fine
+                 jmp   :arto
 :fine            rts
 
 *=======================================================================
@@ -9638,7 +9766,15 @@ hActorOps        jsr   VOB1
                  bra   :fine
 * The colour he speaks in. With actor zero it is the fallback one, which
 * the game sets at startup for everybody without one of their own.
-:voce            cmp   #5
+:voce            cmp   #1
+                 bne   :v5
+                 lda   ActNo                ; SO_SOUND: the actor's own sound
+                 jsr   ActIndex
+                 bcs   :fine
+                 lda   ActArg
+                 sta   ActSnd,x
+                 bra   :fine
+:v5              cmp   #5
                  bne   :fine
                  lda   ActNo
                  bne   :suo
@@ -14078,7 +14214,10 @@ DrawFrase        lda   UserIface
                  _ShowCursor
                  rts
 
-DrawFraseReal    lda   SentHot
+DrawFraseReal    lda   AudTimer
+                 beq   :normale
+                 jmp   AudDraw
+:normale         lda   SentHot
                  beq   :riposo
                  lda   #COLSENTHI
                  bra   :coloreok
@@ -16266,7 +16405,14 @@ DrawChar         and   #$007F
                  mx    %00
                  inc   FontIdx
 
+                 lda   TxtBold              ; bold: smear one pixel right
+                 beq   :nobold
                  lda   Riga8
+                 lsr   a
+                 ora   Riga8
+                 and   #$00FF
+                 sta   Riga8
+:nobold          lda   Riga8
                  and   #$00F0               ; the four left-hand pixels
                  lsr   a
                  lsr   a
@@ -18424,6 +18570,8 @@ ActElev          ds    {25}*2
 ActCost          ds    {25}*2
 ActFace          ds    {25}*2
 ActFrame         ds    {25}*2
+ActSnd           ds    {25}*2
+ActSndCnt        ds    {25}*2
 ActVis           ds    {25}*2
 ActTalk          ds    {25}*2
 ActPal           ds    {25}*16            ; actorOps Color remap

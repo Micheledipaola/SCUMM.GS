@@ -36,6 +36,7 @@ File ZMUS (little endian):
 # version 2 or later. It comes with ABSOLUTELY NO WARRANTY.
 
 import os
+import math
 import struct
 import sys
 
@@ -431,22 +432,45 @@ def sound_blob(ix, n, cache):
     return f[o:o + size]
 
 
-def lfsr_wave(feedback, n=2048):
-    """The noise generator of player_v2.cpp, written down as DOC samples."""
-    rng, lvl, out = NG_PRESET, 0, bytearray()
+def lfsr_bits(feedback, n=2048):
+    """The noise generator of player_v2.cpp: a stream of 0/1 levels."""
+    rng, lvl, out = NG_PRESET, 0, []
     for _ in range(n):
         if rng & 1:
             rng ^= feedback
             lvl ^= 1
         rng >>= 1
-        out.append(0xFF if lvl else 0x01)     # 0 would halt the oscillator
+        out.append(lvl)
+    return out
+
+
+def lfsr_wave(feedback, n=2048, amp=56, alpha=0.45):
+    """The same noise, softened: a one-pole low-pass takes the edge off the
+    hiss and a smaller swing keeps the percussion from poking out of the
+    mix. 0 would halt the oscillator, so samples never go below 1."""
+    y, out = 0.0, bytearray()
+    bits = lfsr_bits(feedback, n)
+    for i in range(n * 2):                      # second lap: wrap is seamless
+        y += alpha * ((1.0 if bits[i % n] else -1.0) - y)
+        if i >= n:
+            out.append(max(1, min(255, int(round(128 + amp * y)))))
+    return bytes(out)
+
+
+def square_wave(harmonics=5, amp=96):
+    """A band-limited square (odd harmonics only, 1/n weights): the same
+    note as the PCjr's pulse, minus the buzzing top end."""
+    out = bytearray()
+    for i in range(256):
+        v = sum(math.sin(2 * math.pi * k * i / 256) / k
+                for k in range(1, 2 * harmonics, 2))
+        out.append(max(1, min(255, int(round(128 + amp * v * 4 / math.pi)))))
     return bytes(out)
 
 
 def wave_block():
     """17 pages for DOC RAM $8000: square, white noise, periodic noise."""
-    square = bytes([0xFF] * 128 + [0x01] * 128)
-    return square + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
+    return square_wave() + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
 
 
 def build(datadir, out, verbose=True):
