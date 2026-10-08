@@ -295,7 +295,7 @@ Start            phk
                  _NewHandle
                  PullLong DPHandle
                  bcc   :dpok
-                 brl   NoMem
+                 jmp   NoMem
 :dpok            lda   DPHandle
                  sta   $00
                  lda   DPHandle+2
@@ -344,7 +344,7 @@ Start            phk
                  PushWord #$C010            ; locked, fixed, never crossing a bank
                  jsr   GetBlock
                  bcc   :rawok
-:nomem0          brl   NoMem
+:nomem0          jmp   NoMem
 :rawok           anop
                  lda   BlockLo
                  sta   zpRaw
@@ -404,7 +404,7 @@ Start            phk
                  PushWord #$C010
                  jsr   GetBlock
                  bcc   :memok
-:nomem           brl   NoMem
+:nomem           jmp   NoMem
 :memok           lda   BlockLo
                  sta   zpCost
                  lda   BlockHi
@@ -413,7 +413,7 @@ Start            phk
 *----- go --------------------------------------------------------------
                  jsr   ScegliGioco
                  bcc   :cartella
-                 brl   Shutdown
+                 jmp   Shutdown
 :cartella        jsr   Avvia320
                  jsr   ClearScreen
                  jsr   SetPalette
@@ -427,7 +427,7 @@ Start            phk
                  jsr   LoadIndex
                  bcc   :indexok
                  jsr   IdxMsg
-                 brl   DiskError
+                 jmp   DiskError
 :indexok         jsr   LoadSfx
                  jsr   LoadMus
                  jsr   ResetVM
@@ -2206,6 +2206,7 @@ SuonoTick        lda   SndWaitT
                  stz   MusPend
                  jsr   PlayMus
 :nopend          jsr   MusTick
+                 jsr   ZmTick
                  jsr   MusWatchEgo
                  rts
 
@@ -2391,7 +2392,12 @@ EStartId         cmp   #395
                  rts
 
 hStartSound      jsr   VOB1
-                 pha
+                 ldx   ZmOn
+                 beq   :vecchio
+                 jsr   ZmStart
+                 stz   Esito
+                 rts
+:vecchio         pha
                  jsr   TryMus
                  bcc   :mus
                  pla
@@ -2405,6 +2411,15 @@ hStartSound      jsr   VOB1
 * that timer would never move, so it counts seconds instead.
 hStartMusic      jsr   VOB1
                  pha
+                 ldx   ZmOn
+                 beq   :vecchio
+                 jsr   ZmStart
+                 bcs   :vecchio             ; no such sound: the stand-in timer
+                 pla
+                 stz   MusFinta
+                 stz   Esito
+                 rts
+:vecchio         lda   1,s
                  jsr   TryMus
                  bcc   :mus
                  pla
@@ -2452,7 +2467,12 @@ hStopSound       jsr   VOB1
                  bne   :play
                  stz   SndWaitT
                  stz   SndWaitId
-:play            pha
+:play            ldx   ZmOn
+                 beq   :nozm
+                 pha
+                 jsr   ZmStop
+                 pla
+:nozm            pha
                  jsr   TryStopMus
                  pla
                  cmp   PlayingId
@@ -2466,6 +2486,14 @@ hIsSound         jsr   FetchB
                  stx   DestVar
                  jsr   VOB1
                  sta   MusTmp
+                 ldx   ZmOn
+                 beq   :vecchio
+                 jsr   ZmIsRun
+                 ldx   DestVar
+                 sta   Vars,x
+                 stz   Esito
+                 rts
+:vecchio         anop
 * No sample in the GSFX index: not running. Zak's intro waits on
 * sound 81 (credits sting) which we do not pack; treating a stale
 * PlayingId as live froze ESC-from-the-office on a dead wait.
@@ -2537,7 +2565,8 @@ hIsSound         jsr   FetchB
 *=======================================================================
 LoadMus          stz   MusReady
                  stz   MusOn
-                 rts                   ; no score: Amiga samples and DOS PCjr both sounded wrong
+                 jsr   LoadZMus        ; the game's own PCjr sounds, if a ZMUS is on the disk
+                 rts                   ; no Amiga score: its samples sounded wrong
 
 ApriMus0         lda   #SufMus0
                  sta   zpStr
@@ -2699,6 +2728,7 @@ PlayMus          lda   MusReady
 :no              rts
 
 StopMus          stz   MusPend
+                 jsr   ZmStopAll
                  lda   MusOn
                  beq   :off
                  jsr   DocHaltAll
@@ -3112,7 +3142,10 @@ MusDocVol        lda   MusMute
 :z               lda   #0
                  rts
 
-MusApplyVol      lda   MusOn
+MusApplyVol      lda   ZmOn
+                 beq   :maniac
+                 jmp   ZmApplyVol
+:maniac          lda   MusOn
                  beq   :no
                  ldx   #0
 :lp              phx
@@ -3161,6 +3194,574 @@ MusUnduck        lda   MusLoadDuck
                  sta   LastTick
 :vol             stz   MusLoadDuck
                  jmp   MusApplyVol
+
+*=======================================================================
+* V2 PCjr sounds - music and effects of a DOS V2 game (ZMUS)
+*=======================================================================
+* tools/zak_music.py runs the game's own sound scripts offline and writes
+* what the four voices do, 60 times a second, as a list of small events.
+* Here there is nothing to interpret: a due event moves one of DOC
+* oscillators 28-31 (three square waves and a noise). The queue is the
+* player's own: one sound at a time, a new one wins over the one playing
+* unless that has the higher priority, and a "restartable" sound that was
+* pushed out waits and starts again once the other is done.
+ZMHEAD           =     6406                 ; 6 + 128 slots of 16 + 17 waves
+ZMBUF            =     52000                ; the longest sound is 49K
+ZMWAVES          =     2054                 ; where the waves start
+ZMPAGES          =     17
+
+LoadZMus         stz   ZmOn
+                 stz   ZmCur
+                 stz   ZmNext
+                 lda   SndOn
+                 bne   :doc
+                 rts
+:doc             lda   #SufZMus
+                 sta   zpStr
+                 lda   #^SufZMus
+                 sta   zpStr+2
+                 jsr   CopiaSuf
+                 jsr   OpenTail
+                 bcc   :aperto
+                 rts                        ; this game has no ZMUS
+:aperto          PushLong #ZMHEAD
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcc   :gotidx
+                 bra   :chiudi
+:gotidx          lda   BlockLo
+                 sta   zpMusI
+                 sta   ReadBuf
+                 lda   BlockHi
+                 sta   zpMusI+2
+                 sta   ReadBuf+2
+                 lda   #ZMHEAD
+                 sta   ReadCount
+                 stz   ReadCount+2
+                 jsr   ReadAndClose
+                 ldy   #0
+                 lda   [zpMusI],y
+                 cmp   #$4D5A               ; 'Z','M'
+                 bne   :no
+                 ldy   #2
+                 lda   [zpMusI],y
+                 cmp   #$5355               ; 'U','S'
+                 bne   :no
+                 PushLong #ZMBUF
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcs   :no
+                 lda   BlockLo
+                 sta   zpMus
+                 lda   BlockHi
+                 sta   zpMus+2
+                 jsr   ZmDocWaves
+                 lda   #1
+                 sta   ZmOn
+:no              rts
+:chiudi          jsl   $E100A8
+                 dw    CloseGS
+                 adrl  CloseParm
+                 rts
+
+* The waves go to DOC RAM $8000, 17 pages: one is the square wave.
+ZmDocWaves       lda   zpMusI
+                 clc
+                 adc   #ZMWAVES
+                 sta   zpDoc
+                 lda   zpMusI+2
+                 adc   #0
+                 sta   zpDoc+2
+                 lda   #ZMPAGES
+                 sta   MusTmp
+                 php
+                 sei
+                 sep   #$20
+                 mx    %10
+:w               lda   >$E1C03C
+                 bmi   :w
+                 lda   #$4F                 ; RAM, no autoinc, vol 15
+                 sta   >$E1C03C
+:w2              lda   >$E1C03C
+                 bmi   :w2
+                 rep   #$20
+                 mx    %00
+                 lda   #$8000
+                 sta   >$E1C03E
+                 sep   #$30
+                 mx    %11
+:w3              lda   >$E1C03C
+                 bmi   :w3
+                 lda   #$6F                 ; RAM + autoinc
+                 sta   >$E1C03C
+                 ldx   MusTmp
+                 ldy   #$00
+:lp              lda   >$E1C03C
+                 bmi   :lp
+                 lda   [zpDoc],y
+                 sta   >$E1C03D
+                 iny
+                 bne   :lp
+                 inc   zpDoc+1
+                 dex
+                 bne   :lp
+:w4              lda   >$E1C03C
+                 bmi   :w4
+                 lda   #$0F                 ; DOC registers, vol 15
+                 sta   >$E1C03C
+                 plp
+                 mx    %00
+                 rts
+
+* ZmEntry - A = sound number, Y = its record in the table (16 bytes).
+ZmEntry          asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 clc
+                 adc   #6
+                 tay
+                 rts
+
+* ZmPrio / ZmRest - A = sound (0 = none), A = its priority / restartable.
+ZmPrio           beq   :nessuno
+                 jsr   ZmEntry
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 lda   [zpMusI],y
+                 and   #$00FF
+:nessuno         rts
+
+ZmRest           beq   :nessuno
+                 jsr   ZmEntry
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 iny
+                 lda   [zpMusI],y
+                 and   #$00FF
+:nessuno         rts
+
+* ZmStart - A = sound to start. Carry set: the game has no such sound.
+ZmStart          sta   ZmNew
+                 sta   Vars+VO_LASTSND
+                 cmp   #1
+                 bcc   :niente              ; 0 is no sound
+                 cmp   #128
+                 bcs   :niente
+                 bra   :cerca
+:niente          sec
+                 rts
+:cerca           jsr   ZmEntry
+                 iny
+                 iny
+                 iny
+                 iny
+                 lda   [zpMusI],y           ; length: none = no such sound
+                 beq   :niente
+                 lda   ZmNew
+                 jsr   ZmPrio
+                 sta   ZmPrN
+                 lda   ZmNext
+                 jsr   ZmPrio
+                 sta   ZmPrX
+                 lda   ZmNew
+                 jsr   ZmRest
+                 sta   ZmReN
+                 lda   ZmCur
+                 jsr   ZmPrio
+                 sta   ZmPrC
+                 lda   ZmCur
+                 beq   :via                 ; nothing playing: this one goes
+                 lda   ZmPrC
+                 cmp   ZmPrN
+                 beq   :via
+                 bcs   :coda                ; what plays has the higher priority
+:via             lda   ZmCur
+                 sta   ZmOld
+                 lda   ZmNew
+                 jsr   ZmChain
+                 bcc   :partita
+                 rts                        ; the file would not give it
+:partita         lda   ZmOld                ; the one pushed out may come back
+                 sta   ZmNew
+                 lda   ZmPrC
+                 sta   ZmPrN
+                 lda   ZmOld
+                 jsr   ZmRest
+                 sta   ZmReN
+:coda            lda   ZmNew
+                 beq   :ok
+                 cmp   ZmCur
+                 beq   :ok
+                 lda   ZmReN
+                 beq   :ok
+                 lda   ZmNext
+                 beq   :metti
+                 lda   ZmPrX
+                 cmp   ZmPrN
+                 beq   :metti
+                 bcs   :ok                  ; what waits has the higher priority
+:metti           lda   ZmNew
+                 sta   ZmNext
+:ok              clc
+                 rts
+
+* ZmChain - A = sound: read its events and start at the top. Carry set if
+* the file would not give them.
+ZmChain          sta   ZmId
+                 jsr   ZmHaltAll
+                 lda   ZmId
+                 jsr   ZmEntry
+                 sty   ZmY
+                 lda   #SufZMus
+                 sta   zpStr
+                 lda   #^SufZMus
+                 sta   zpStr+2
+                 jsr   CopiaSuf
+                 jsr   OpenTail
+                 bcc   :aperto
+                 stz   ZmCur
+                 sec
+                 rts
+:aperto          ldy   ZmY
+                 lda   [zpMusI],y           ; where its events are
+                 sta   MarkPos
+                 iny
+                 iny
+                 lda   [zpMusI],y
+                 sta   MarkPos+2
+                 iny
+                 iny
+                 lda   [zpMusI],y           ; how many bytes
+                 sta   ReadCount
+                 stz   ReadCount+2
+                 jsl   $E100A8
+                 dw    SetMarkGS
+                 adrl  MarkParm
+                 lda   zpMus
+                 sta   ReadBuf
+                 lda   zpMus+2
+                 sta   ReadBuf+2
+                 jsr   ReadAndClose
+                 lda   ZmY
+                 clc
+                 adc   #10
+                 tay
+                 lda   [zpMusI],y
+                 sta   ZmLoopT              ; $FFFF: plays once
+                 iny
+                 iny
+                 lda   [zpMusI],y
+                 sta   ZmLoopOff
+                 stz   ZmPtr
+                 ldy   #0
+                 lda   [zpMus],y
+                 and   #$00FF
+                 sta   ZmWait
+                 lda   ZmId
+                 sta   ZmCur
+                 stz   Vars+VO_MUSTIMER     ; a new sound starts its timer at 0
+                 clc
+                 rts
+
+* ZmStop - A = sound: stop it if it plays, forget it if it waits.
+ZmStop           cmp   ZmNext
+                 bne   :cur
+                 stz   ZmNext
+:cur             cmp   ZmCur
+                 bne   :fine
+                 jmp   ZmFine
+:fine            rts
+
+ZmStopAll        lda   ZmOn
+                 beq   :fine
+                 stz   ZmNext
+                 stz   ZmCur
+                 jsr   ZmHaltAll
+:fine            rts
+
+* The playing sound is over: halt, and bring in the one that was waiting.
+ZmFine           jsr   ZmHaltAll
+                 stz   ZmCur
+                 lda   ZmNext
+                 beq   :fine
+                 stz   ZmNext
+                 jsr   ZmChain
+:fine            rts
+
+* ZmIsRun - A = sound. A = 1 if it plays or waits to.
+ZmIsRun          beq   :no
+                 cmp   ZmCur
+                 beq   :si
+                 cmp   ZmNext
+                 beq   :si
+:no              lda   #0
+                 rts
+:si              lda   #1
+                 rts
+
+* Once a frame: bring the clock on and fire what is due.
+ZmTick           lda   ZmOn
+                 beq   :rts
+                 lda   ZmCur
+                 beq   :rts
+                 lda   Elapsed
+                 beq   :rts                 ; busy loop: do not eat the score
+                 cmp   #4
+                 bcc   :add
+                 lda   #3                   ; hitch: lag a little, never race
+:add             sta   ZmTmp
+                 lda   ZmWait
+                 sec
+                 sbc   ZmTmp
+                 sta   ZmWait
+                 lda   #48
+                 sta   ZmBurst
+:more            lda   ZmWait
+                 beq   :due
+                 bpl   :rts
+:due             lda   ZmBurst
+                 beq   :rts
+                 dec   a
+                 sta   ZmBurst
+                 jsr   ZmEvent
+                 lda   ZmCur
+                 bne   :more
+:rts             rts
+
+* One event: 4 bytes, delta / voice+volume / frequency.
+ZmEvent          ldy   ZmPtr
+                 lda   [zpMus],y
+                 xba
+                 and   #$00FF
+                 sta   ZmCtl
+                 iny
+                 iny
+                 lda   [zpMus],y
+                 sta   ZmFo
+                 lda   ZmPtr
+                 clc
+                 adc   #4
+                 sta   ZmPtr
+                 lda   ZmCtl
+                 and   #7
+                 cmp   #5
+                 beq   :fine
+                 cmp   #4
+                 beq   :timer
+                 cmp   #3
+                 bcc   :voce
+                 beq   :voce
+                 bra   :prossimo            ; 7: a pause only
+:timer           lda   ZmFo
+                 sta   Vars+VO_MUSTIMER
+                 bra   :prossimo
+:voce            jsr   ZmVoice
+:prossimo        ldy   ZmPtr
+                 lda   [zpMus],y
+                 and   #$00FF
+                 clc
+                 adc   ZmWait
+                 sta   ZmWait
+                 rts
+:fine            lda   ZmLoopT
+                 cmp   #$FFFF
+                 beq   :basta
+                 lda   ZmLoopOff            ; round again
+                 sta   ZmPtr
+                 bra   :prossimo
+:basta           jmp   ZmFine
+
+* ZmVoice - the event in ZmCtl / ZmFo is for voice (ZmCtl & 7).
+ZmVoice          lda   ZmCtl
+                 and   #7
+                 asl   a
+                 tax                        ; X = voice * 2
+                 lda   ZmCtl
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 and   #$000F
+                 sta   ZmStepN              ; volume step, 15 = silent
+                 cmp   #15
+                 bcs   :ferma
+                 lda   ZmFo
+                 beq   :ferma
+                 lda   ZmStepN
+                 sta   ZmStep,x
+                 stx   ZmX
+* which wave: the square for the tones, one of two noises for voice 3
+                 lda   #0
+                 cpx   #6
+                 bcc   :quale
+                 lda   ZmCtl
+                 and   #$0080
+                 bne   :bianco
+                 lda   #9                   ; periodic noise: page 9
+                 bra   :quale
+:bianco          lda   #1                   ; white noise: page 1
+:quale           sta   ZmKindN
+                 phx
+                 jsr   ZmWrite
+                 plx
+                 rts
+:ferma           jmp   ZmHaltV
+
+ZmHaltAll        lda   ZmOn
+                 beq   :fine
+                 ldx   #0
+:lp              phx
+                 jsr   ZmHaltV
+                 plx
+                 inx
+                 inx
+                 cpx   #8
+                 bcc   :lp
+:fine            rts
+
+* ZmHaltV - X = voice * 2.
+ZmHaltV          lda   ZmRun,x
+                 beq   :fine
+                 stz   ZmRun,x
+                 lda   MusOscT,x
+                 clc
+                 adc   #$00A0
+                 tay
+                 lda   MusCtlT,x
+                 ora   #$0001
+                 tyx
+                 jsr   DocWr
+:fine            rts
+
+ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
+
+* ZmVolOf - A = volume step, A = what the DOC register gets.
+ZmVolOf          asl   a
+                 tax
+                 lda   ZmVolTab,x
+                 beq   :z
+                 pha
+                 lda   MusMute
+                 ora   MusLoadDuck
+                 bne   :muto
+                 pla
+                 ldx   MusLvl
+                 jmp   ScaleVol
+:muto            pla
+:z               lda   #0
+                 rts
+
+* ZmWrite - voice ZmX/2 gets frequency ZmFo, volume step ZmStepN and the
+* wave ZmKindN (page, from $8000). Only what changed is written once the
+* oscillator runs.
+ZmWrite          php
+                 sei
+                 ldx   ZmX
+                 lda   MusOscT,x
+                 sta   MusOsc
+                 lda   ZmFo
+                 and   #$00FF
+                 pha
+                 lda   MusOsc
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   MusOsc
+                 clc
+                 adc   #$0020
+                 tax
+                 lda   ZmFo
+                 xba
+                 and   #$00FF
+                 jsr   DocWr
+                 lda   ZmStepN
+                 jsr   ZmVolOf
+                 pha
+                 lda   MusOsc
+                 clc
+                 adc   #$0040
+                 tax
+                 pla
+                 jsr   DocWr
+                 ldx   ZmX
+                 lda   ZmRun,x
+                 beq   :parti
+                 lda   ZmKind,x             ; same wave: nothing else to do
+                 cmp   ZmKindN
+                 bne   :onda
+                 plp
+                 rts
+:parti           anop
+:onda            ldx   ZmX
+                 lda   ZmKindN
+                 sta   ZmKind,x
+                 lda   MusOsc
+                 clc
+                 adc   #$0080
+                 tax
+                 lda   ZmKindN
+                 clc
+                 adc   #$0080
+                 and   #$00FF
+                 jsr   DocWr
+                 lda   MusOsc
+                 clc
+                 adc   #$00C0
+                 tax
+                 lda   #0                   ; 256 bytes
+                 ldy   ZmKindN
+                 beq   :dimok
+                 lda   #$18                 ; 2048 bytes
+:dimok           jsr   DocWr
+                 ldx   ZmX
+                 lda   ZmRun,x
+                 bne   :gia
+                 lda   #1
+                 sta   ZmRun,x
+                 lda   MusOsc
+                 clc
+                 adc   #$00A0
+                 tax
+                 ldy   ZmX
+                 lda   MusCtlT,y
+                 jsr   DocWr
+:gia             plp
+                 rts
+
+* The sound level changed (Apple-7/9, mute): the voices sounding now.
+ZmApplyVol       ldx   #0
+:lp              lda   ZmRun,x
+                 beq   :next
+                 phx
+                 lda   ZmStep,x
+                 jsr   ZmVolOf
+                 sta   ZmTmp
+                 plx
+                 phx
+                 lda   MusOscT,x
+                 clc
+                 adc   #$0040
+                 tax
+                 lda   ZmTmp
+                 jsr   DocWr
+                 plx
+:next            inx
+                 inx
+                 cpx   #8
+                 bcc   :lp
+                 rts
 
 *=======================================================================
 * ReadAndClose - read ReadCount bytes into ReadBuf and close
@@ -16545,6 +17146,8 @@ SufMus0          asc   'MUS0'
                  hex   00
 SufMusQ          asc   'MUSQ'
                  hex   00
+SufZMus          asc   'ZMUS'
+                 hex   00
 SufSave          asc   'SAVE'
 SufL00           asc   'L00.LFL'
                  hex   00
@@ -17973,6 +18576,31 @@ MusWSize         ds    2
 MusOsc           ds    2
 MusCh            ds    2
 MusMute          ds    2
+ZmOn             ds    2      ; a ZMUS file is loaded: sounds go through it
+ZmCur            ds    2      ; the sound playing (0 = none)
+ZmNext           ds    2      ; the sound waiting to start once it is done
+ZmWait           ds    2      ; frames to the next event (signed)
+ZmPtr            ds    2      ; the next event, in the events buffer
+ZmLoopT          ds    2      ; $FFFF = plays once
+ZmLoopOff        ds    2      ; where the loop starts
+ZmCtl            ds    2
+ZmFo             ds    2
+ZmBurst          ds    2
+ZmTmp            ds    2
+ZmId             ds    2
+ZmY              ds    2
+ZmNew            ds    2
+ZmOld            ds    2
+ZmPrN            ds    2
+ZmPrX            ds    2
+ZmPrC            ds    2
+ZmReN            ds    2
+ZmStepN          ds    2
+ZmKindN          ds    2
+ZmX              ds    2
+ZmRun            ds    8      ; per voice: the oscillator is going
+ZmStep           ds    8      ; per voice: its volume step
+ZmKind           ds    8      ; per voice: which wave it has
 MusLvl           ds    2
 MusEvTick        ds    2
 VolTmp           ds    2

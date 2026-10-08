@@ -115,6 +115,9 @@ if [ -d "$ZAK" ]; then
   # (blob over the glasses stems). Staged LFL only.
   echo "==> Zak: punch costume 31 hat stem-blob"
   python3 "$ROOT/tools/patch_zak_arm.py" stage/ZAK "$ZAK"
+  # The game's own PCjr sound resources, run offline into DOC events.
+  echo "==> Zak: sounds (ZMUS)"
+  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2
@@ -187,7 +190,7 @@ for f in stage/MM/L??.LFL stage/MM/SFX* stage/MM/MUS* stage/MM/SAVE[0-9]; do
   echo "$(basename "$f")=Type(06),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
 done > stage/MM/_FileInformation.txt
 if [ -d stage/ZAK ]; then
-  for f in stage/ZAK/L??.LFL stage/ZAK/SAVE[0-9]; do
+  for f in stage/ZAK/L??.LFL stage/ZAK/ZMUS stage/ZAK/SAVE[0-9]; do
     [ -f "$f" ] || continue
     echo "$(basename "$f")=Type(06),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
   done > stage/ZAK/_FileInformation.txt

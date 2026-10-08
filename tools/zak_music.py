@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""zak_music.py - V2 PCjr sound resources, played offline into IIGS events.
+
+Maniac Mansion and Zak McKracken (DOS, V2) keep every sound - music and
+sound effects alike - in one format: a small script per voice, run by the
+PCjr player at 236 steps a second. This tool runs those scripts (the logic
+is ScummVM's player_v2base.cpp / player_v2.cpp, GPL-2.0-or-later, tables in
+v2tables.py) and writes down, for each sound, what the four voices do, at
+the 60 Hz the IIGS engine keeps time with. The engine then needs no
+interpreter: it only moves the four DOC oscillators when an event is due.
+
+    python3 tools/zak_music.py DATA_DIR OUT_ZMUS [--wav SOUND OUT.wav]
+
+File ZMUS (little endian):
+
+    +0   'ZMUS'
+    +4   word   how many sounds the game has
+    +6   table of 128 slots, 16 bytes a slot: long offset, long length (0 = no sound),
+                                 byte priority, byte restartable,
+                                 word loop tick ($FFFF = plays once),
+                                 long loop offset (into the events)
+    then 4352 bytes of waves for DOC RAM $8000 (17 pages: a square wave,
+    2048 samples of white noise, 2048 of periodic noise), then the events
+    of every sound, 4 bytes each:
+
+         byte  delta, in 1/60 s since the previous event
+         byte  bits 0-2 voice (0-2 tone, 3 noise, 4 music timer, 5 end of
+                        sound, 7 nothing: a pause longer than 255 ticks)
+               bits 3-6 volume step, 0 (loudest) .. 15 (silent)
+               bit 7    white noise (voice 3; clear = periodic)
+         word  DOC frequency offset  [music timer: its value]
+"""
+#
+# Copyright (C) 2026 Michele Di Paola
+# This program is free software under the GNU General Public License,
+# version 2 or later. It comes with ABSOLUTELY NO WARRANTY.
+
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import v2tables as T
+from lfl import Index
+
+TICK_HZ = 236                     # the player's own clock
+OUT_HZ = 60                       # the IIGS engine's
+PCJR_CLK = 111860
+DOC_DIV = 1645                    # TN IIGS #37: freqOffset = 32 * Hz / 1645
+MINDIV = 14                       # dividers under this are ultrasonic (8 kHz+)
+WAVE_LEN = 256                    # one page of square wave
+MAXSECONDS = 400
+NSLOTS = 128                      # slots in the file's table, whatever the game has
+
+NG_PRESET = 0x0F35
+FB_WNOISE = 0x12000
+FB_PNOISE = 0x08000
+
+# channel_data as words (ScummVM player_v2base.h)
+(TIME_LEFT, NEXT_CMD, BASE_FREQ, FREQ_DELTA, FREQ, VOLUME, VOLUME_DELTA,
+ TEMPO, INTER_NOTE_PAUSE, TRANSPOSE, NOTE_LENGTH, HULL_CURVE, HULL_OFFSET,
+ HULL_COUNTER, FREQMOD_TABLE, FREQMOD_OFFSET, FREQMOD_INCR,
+ FREQMOD_MULTIPLIER, FREQMOD_MODULO) = range(19)
+MUSIC_TIMER = 23
+NWORDS = 25
+
+
+def s16(v):
+    v &= 0xFFFF
+    return v - 0x10000 if v & 0x8000 else v
+
+
+HULLS = [s16(v) for v in T.HULLS]
+
+
+class PlayerV2:
+    def __init__(self, data):
+        self.d = data
+        self.ch = [[0] * NWORDS for _ in range(5)]
+        self.retaddr = 0
+        self.hl = 4
+        self.music_timer_ctr = 0
+        self.running = True
+        for i in range(4):
+            nc = struct.unpack_from('<H', data, self.hl + 10 + 2 * i)[0]
+            self.ch[i][NEXT_CMD] = nc
+            if nc:
+                self.ch[i][TIME_LEFT] = 1
+
+    def clear(self, c):
+        for k in (NEXT_CMD, BASE_FREQ, FREQ_DELTA, FREQ, VOLUME,
+                  VOLUME_DELTA, INTER_NOTE_PAUSE, TRANSPOSE, HULL_CURVE,
+                  HULL_OFFSET, HULL_COUNTER, FREQMOD_TABLE, FREQMOD_OFFSET,
+                  FREQMOD_INCR, FREQMOD_MULTIPLIER, FREQMOD_MODULO):
+            c[k] = 0
+
+    def execute_cmd(self, ci):
+        d = self.d
+        cur = self.ch[ci]
+        channel = cur
+        end = False
+        started = cur[NEXT_CMD] != 0
+        p = 0
+        if started:
+            p = cur[NEXT_CMD]
+            while not end:
+                op = d[p]
+                p += 1
+                if op >= 0xF8:
+                    if op == 0xF8:
+                        channel[HULL_CURVE] = T.HULL_OFFSETS[d[p] // 2]
+                        p += 1
+                    elif op == 0xF9:
+                        ix = d[p] // 4
+                        channel[FREQMOD_TABLE] = T.FREQMOD_OFFSETS[ix]
+                        channel[FREQMOD_MODULO] = T.FREQMOD_LENGTHS[ix]
+                        p += 1
+                    elif op == 0xFD or op == 0xFA:
+                        if op == 0xFD:
+                            v = struct.unpack_from('<H', d, p)[0] // 50
+                            p += 2
+                            if v >= 5:
+                                v = 4
+                            channel = self.ch[v]
+                        self.clear(channel)
+                    elif op == 0xFB:
+                        p = self.retaddr
+                    elif op == 0xFC:
+                        off = struct.unpack_from('<h', d, p)[0]
+                        p += 2
+                        self.retaddr = p
+                        p = off
+                    elif op == 0xFE:
+                        idx = d[p]
+                        p += 1
+                        off = struct.unpack_from('<h', d, p)[0]
+                        p += 2
+                        k = idx // 2
+                        if not channel[k]:
+                            p += off
+                        else:
+                            channel[k] = (channel[k] - 1) & 0xFFFF
+                            if channel[k]:
+                                p += off
+                    elif op == 0xFF:
+                        idx = d[p]
+                        p += 1
+                        val = struct.unpack_from('<H', d, p)[0]
+                        channel[idx // 2] = val
+                        p += 2
+                        if idx == 0:
+                            end = True
+                else:
+                    while True:
+                        dest = self.ch[(op >> 5) & 3]
+                        if not (op & 0x80):
+                            tempo = channel[TEMPO] or 1
+                            channel[TIME_LEFT] = (tempo * T.NOTE_LENGTHS[op & 0x1F]) & 0xFFFF
+                            note = d[p]
+                            p += 1
+                            last = note & 0x80
+                            note &= 0x7F
+                            if note == 0x7F:
+                                end = True
+                                break
+                        else:
+                            channel[TIME_LEFT] = ((op & 7) << 8) | d[p]
+                            p += 1
+                            if op & 0x10:
+                                end = True
+                                break
+                            last = 0
+                            note = d[p] & 0x7F
+                            p += 1
+                        dest[TIME_LEFT] = channel[TIME_LEFT]
+                        dest[NOTE_LENGTH] = (channel[TIME_LEFT] - dest[INTER_NOTE_PAUSE]) & 0xFFFF
+                        note += s16(dest[TRANSPOSE])
+                        while note < 0:
+                            note += 12
+                        octave = note // 12
+                        note = note % 12
+                        dest[HULL_OFFSET] = 0
+                        dest[HULL_COUNTER] = 1
+                        if dest is self.ch[3]:
+                            dest[HULL_CURVE] = 196 + note * 12
+                            myfreq = 384 - 64 * octave
+                        else:
+                            myfreq = T.PCJR_FREQ_TABLE[note] >> octave
+                        dest[FREQ] = dest[BASE_FREQ] = myfreq & 0xFFFF
+                        if last:
+                            end = True
+                            break
+                        op = d[p]
+                        p += 1
+        # label "end:" (or check_stopped, when there was nothing to run)
+        if started:
+            channel = cur
+            if channel[TIME_LEFT]:
+                channel[NEXT_CMD] = p
+                return
+            channel[NEXT_CMD] = 0
+        if not any(self.ch[i][TIME_LEFT] for i in range(4)):
+            self.running = False
+
+    def next_freqs(self, ci):
+        c = self.ch[ci]
+        c[VOLUME] = (c[VOLUME] + c[VOLUME_DELTA]) & 0xFFFF
+        c[BASE_FREQ] = (c[BASE_FREQ] + c[FREQ_DELTA]) & 0xFFFF
+        if c[FREQMOD_MODULO] > 0:
+            c[FREQMOD_OFFSET] = (c[FREQMOD_OFFSET] + c[FREQMOD_INCR]) % c[FREQMOD_MODULO]
+        else:
+            c[FREQMOD_OFFSET] = 0
+        fm = T.FREQMOD_TABLE[c[FREQMOD_TABLE] + (c[FREQMOD_OFFSET] >> 4)]
+        fm = fm if fm < 128 else fm - 256
+        val = int(fm * c[FREQMOD_MULTIPLIER] / 256) + c[BASE_FREQ]
+        c[FREQ] = val & 0xFFFF
+        if c[NOTE_LENGTH]:
+            c[NOTE_LENGTH] = (c[NOTE_LENGTH] - 1) & 0xFFFF
+            if not c[NOTE_LENGTH]:
+                c[HULL_OFFSET] = 16
+                c[HULL_COUNTER] = 1
+        c[TIME_LEFT] = (c[TIME_LEFT] - 1) & 0xFFFF
+        if not c[TIME_LEFT]:
+            self.execute_cmd(ci)
+        if c[HULL_COUNTER]:
+            c[HULL_COUNTER] = (c[HULL_COUNTER] - 1) & 0xFFFF
+            if not c[HULL_COUNTER]:
+                while True:
+                    h = c[HULL_CURVE] + c[HULL_OFFSET] // 2
+                    if HULLS[h + 1] == -1:
+                        c[VOLUME] = HULLS[h] & 0xFFFF
+                        if HULLS[h] == 0:
+                            c[VOLUME_DELTA] = 0
+                        c[HULL_OFFSET] = (c[HULL_OFFSET] + 4) & 0xFFFF
+                    else:
+                        c[VOLUME_DELTA] = HULLS[h] & 0xFFFF
+                        c[HULL_COUNTER] = HULLS[h + 1] & 0xFFFF
+                        c[HULL_OFFSET] = (c[HULL_OFFSET] + 4) & 0xFFFF
+                        break
+
+    def tick(self):
+        for i in range(4):
+            if not self.ch[i][TIME_LEFT]:
+                continue
+            self.next_freqs(i)
+
+
+def voice_state(pl):
+    """What each voice sounds like right now: (divider, volume step, noise)."""
+    out = []
+    for i in range(4):
+        c = pl.ch[i]
+        audible = c[VOLUME] != 0 and c[TIME_LEFT] != 0
+        vol = (65535 - c[VOLUME]) >> 12
+        if not audible or vol >= 15:
+            out.append(None)
+            continue
+        f = c[FREQ] >> 6
+        if i < 3:
+            if f < MINDIV:                    # above hearing on a real PCjr
+                out.append(None)
+                continue
+            out.append((f, vol, 0))
+        else:
+            nb = 2 if (f & 4) else 1            # 1 periodic, 2 white
+            n = f & 3
+            if n == 3:
+                dv = 2 * (pl.ch[2][FREQ] >> 6)
+            else:
+                dv = 1 << (5 + n)
+            out.append((max(dv, 1), vol, nb))
+    return out
+
+
+_SKIP = (BASE_FREQ, FREQ, VOLUME, VOLUME_DELTA, NOTE_LENGTH, HULL_OFFSET,
+         HULL_COUNTER, FREQMOD_OFFSET, FREQ_DELTA)
+
+
+def find_loop(data, maxsec=MAXSECONDS):
+    """(t0, t1) in player ticks if the sound repeats itself, else None."""
+    pl = PlayerV2(data)
+    seen = {}
+    for t in range(maxsec * TICK_HZ):
+        pl.tick()
+        if not pl.running:
+            return None
+        # The musical state only: where each voice is in its script, and
+        # its settings. Phases of vibrato and the slow ramps of pitch and
+        # volume are left out - they never line up exactly twice.
+        key = hash((tuple(tuple(v for k, v in enumerate(c)
+                                if k not in _SKIP) for c in pl.ch[:4]),
+                    pl.retaddr))
+        if key in seen:
+            return seen[key], t
+        seen[key] = t
+    return None
+
+
+FORCE_SECONDS = 60
+
+
+def sounds_on(data, seconds):
+    pl = PlayerV2(data)
+    for _ in range(seconds * TICK_HZ):
+        pl.tick()
+        if not pl.running:
+            return False
+    return True
+
+
+def run_sound(data, maxsec=MAXSECONDS):
+    """Events for one sound, ticks in 1/60 s: (events, ended, loop_k0)."""
+    loop = find_loop(data, maxsec)
+    k0 = k1 = None
+    if loop:
+        t0, t1 = loop
+        k0 = -(-t0 * OUT_HZ // TICK_HZ)              # round up
+        k1 = max(k0 + 1, (t1 * OUT_HZ + TICK_HZ // 2) // TICK_HZ)
+    elif sounds_on(data, maxsec):
+        # Never repeats exactly (voices of different lengths drifting
+        # against each other, like wind chimes): play a minute of it and
+        # go round again.
+        loop = (0, FORCE_SECONDS * TICK_HZ)
+        k0, k1 = 0, FORCE_SECONDS * OUT_HZ
+    pl = PlayerV2(data)
+    events = []
+    last = [None, None, None, None]
+    timer_last = None
+    t236 = 0
+    t60_next = 0
+    window = [[], [], [], []]
+    ended = False
+    limit = maxsec * TICK_HZ
+    while t236 < limit:
+        pl.tick()
+        st = voice_state(pl)
+        for i in range(4):
+            window[i].append(st[i])
+        t236 += 1
+        while (t60_next + 1) * TICK_HZ <= t236 * OUT_HZ:
+            if loop and t60_next == k1:
+                break
+            if loop and t60_next == k0:
+                last = [None, None, None, None]       # the loop starts whole
+                timer_last = None
+            for i in range(4):
+                best = None
+                for s in window[i]:
+                    if s is None:
+                        continue
+                    if best is None or s[1] < best[1]:
+                        best = s
+                window[i] = []
+                if best != last[i]:
+                    events.append((t60_next, i, best))
+                    last[i] = best
+            mt = pl.ch[0][MUSIC_TIMER]
+            if mt != timer_last:
+                events.append((t60_next, 4, mt))
+                timer_last = mt
+            t60_next += 1
+        if loop and t60_next >= k1:
+            ended = True
+            break
+        if not pl.running:
+            ended = True
+            break
+    events.append((t60_next, 5, None))
+    return events, ended, (k0 if loop else None)
+
+
+def doc_fo(hz):
+    fo = int(32 * hz / DOC_DIV + 0.5)
+    return max(1, min(65535, fo))
+
+
+def pack_events(events, k0=None):
+    """4 bytes an event: delta ticks, voice/volume byte, DOC frequency.
+    Returns the bytes and the offset of the first event of the loop."""
+    out = bytearray()
+    prev = 0
+    loop_off = 0
+    for tick, v, st in events:
+        if k0 is not None and tick >= k0 and not loop_off:
+            # a NOP exactly at the loop's start, so deltas inside the loop
+            # are measured from there and the jump back needs no fixing up
+            dt = k0 - prev
+            while dt > 255:
+                out += struct.pack('<BBH', 255, 7, 0)
+                dt -= 255
+            out += struct.pack('<BBH', dt, 7, 0)
+            prev = k0
+            loop_off = len(out)
+        dt = tick - prev
+        prev = tick
+        while dt > 255:
+            out += struct.pack('<BBH', 255, 7, 0)
+            dt -= 255
+        if v == 4:
+            ctl, fo = 4, st & 0xFFFF
+        elif v == 5:
+            ctl, fo = 5, 0
+        elif st is None:
+            ctl, fo = v | (15 << 3), 0
+        elif v < 3:
+            ctl = v | (st[1] << 3)
+            fo = doc_fo(PCJR_CLK / st[0] * WAVE_LEN)
+        else:
+            ctl = 3 | (st[1] << 3) | (0x80 if st[2] == 2 else 0)
+            fo = doc_fo(2 * PCJR_CLK / st[0])
+        out += struct.pack('<BBH', dt, ctl, fo)
+    return bytes(out), loop_off
+
+
+def sound_blob(ix, n, cache):
+    r = ix.sounds.rooms[n]
+    o = ix.sounds.offsets[n]
+    if r in (0, 255) or r >= 200:
+        return None
+    if r not in cache:
+        try:
+            cache[r] = ix.room_file(r)
+        except FileNotFoundError:
+            cache[r] = None
+    f = cache[r]
+    if f is None or o + 2 > len(f):
+        return None
+    size = struct.unpack_from('<H', f, o)[0]
+    if size < 24 or o + size > len(f):
+        return None
+    return f[o:o + size]
+
+
+def lfsr_wave(feedback, n=2048):
+    """The noise generator of player_v2.cpp, written down as DOC samples."""
+    rng, lvl, out = NG_PRESET, 0, bytearray()
+    for _ in range(n):
+        if rng & 1:
+            rng ^= feedback
+            lvl ^= 1
+        rng >>= 1
+        out.append(0xFF if lvl else 0x01)     # 0 would halt the oscillator
+    return bytes(out)
+
+
+def wave_block():
+    """17 pages for DOC RAM $8000: square, white noise, periodic noise."""
+    square = bytes([0xFF] * 128 + [0x01] * 128)
+    return square + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
+
+
+def build(datadir, out, verbose=True):
+    ix = Index(datadir)
+    nsnd = len(ix.sounds)
+    if nsnd > NSLOTS:
+        raise SystemExit(f'{nsnd} sounds do not fit {NSLOTS} slots')
+    cache = {}
+    table = []
+    body = bytearray()
+    hdr = 6 + 16 * NSLOTS + len(wave_block())
+    stats = []
+    for n in range(nsnd):
+        blob = sound_blob(ix, n, cache)
+        if blob is None:
+            table.append((0, 0, 0, 0, 0xFFFF, 0))
+            continue
+        try:
+            ev, ended, lp = run_sound(blob)
+        except Exception as e:                      # a resource we misread
+            if verbose:
+                print(f'  sound {n}: {e!r}, skipped')
+            table.append((0, 0, 0, 0, 0xFFFF, 0))
+            continue
+        pk, loff = pack_events(ev, lp)
+        if lp is None:
+            ltick, loff = 0xFFFF, 0
+        else:
+            ltick = lp
+        table.append((hdr + len(body), len(pk), blob[4], blob[5], ltick, loff))
+        body += pk
+        stats.append((n, len(ev), len(pk), ev[-1][0] / OUT_HZ, ended, lp))
+    with open(out, 'wb') as f:
+        f.write(b'ZMUS' + struct.pack('<H', nsnd))
+        table += [(0, 0, 0, 0, 0xFFFF, 0)] * (NSLOTS - len(table))
+        for off, ln, pr, rs, lt, lo in table:
+            f.write(struct.pack('<IIBBHI', off, ln, pr, rs, lt, lo))
+        f.write(wave_block())
+        f.write(body)
+    if verbose:
+        for n, ne, nb, sec, ended, lp in stats:
+            print(f'  sound {n:3d}: {ne:5d} events {nb:6d} B  {sec:6.1f} s'
+                  f'{"" if ended else "  (cut: still running)"}'
+                  f'{"" if lp is None else f"  loop from {lp / OUT_HZ:.1f} s"}')
+        print(f'{len(stats)} sounds, {len(body)} bytes of events -> {out}')
+
+
+def render_wav(datadir, sound, path):
+    """A quick square-wave mix to listen with: a check, not the product."""
+    import wave
+    ix = Index(datadir)
+    blob = sound_blob(ix, sound, {})
+    ev, _, _lp = run_sound(blob)
+    rate = 22050
+    end = ev[-1][0]
+    n = int(end / OUT_HZ * rate) + rate // 10
+    mix = [0.0] * n
+    state = [None] * 4
+    evi = 0
+    # per-voice phase
+    import random
+    ph = [0.0] * 4
+    rng = random.Random(1)
+    nz = [0, 0, 0, 0]
+    for i in range(n):
+        t60 = int(i * OUT_HZ / rate)
+        while evi < len(ev) and ev[evi][0] <= t60:
+            _, v, st = ev[evi]
+            if v < 4:
+                state[v] = st
+            evi += 1
+        s = 0.0
+        for v in range(4):
+            st = state[v]
+            if st is None:
+                continue
+            amp = 0.8 ** st[1]
+            if v < 3:
+                f = PCJR_CLK / st[0]
+                ph[v] = (ph[v] + f / rate) % 1.0
+                s += amp * (0.25 if ph[v] < 0.5 else -0.25)
+            else:
+                f = 2 * PCJR_CLK / st[0]
+                ph[v] += f / rate
+                while ph[v] >= 1.0:
+                    ph[v] -= 1.0
+                    nz[v] = rng.choice((-1, 1))
+                s += amp * 0.25 * nz[v]
+        mix[i] = max(-1.0, min(1.0, s))
+    w = wave.open(path, 'wb')
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(rate)
+    w.writeframes(b''.join(struct.pack('<h', int(x * 20000)) for x in mix))
+    w.close()
+
+
+if __name__ == '__main__':
+    a = sys.argv[1:]
+    if len(a) >= 4 and a[2] == '--wav':
+        render_wav(a[0], int(a[3]), a[4])
+    else:
+        build(a[0], a[1])
