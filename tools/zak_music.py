@@ -407,7 +407,7 @@ def pack_events(events, k0=None):
             ctl = 6 | (min(14, st[1] + 1) << 3)
             fo = doc_fo(DRUM_HZ[st[0]]) | (st[0] << 14)
         elif v < 3:
-            ctl = v | (st[1] << 3)
+            ctl = v | (st[1] << 3) | (0x80 if st[2] == 3 else 0)
             fo = doc_fo(PCJR_CLK / st[0] * WAVE_LEN)
         else:
             ctl = 3 | (min(14, st[1] + 1) << 3) | (0x80 if st[2] == 2 else 0)   # a step softer
@@ -462,13 +462,19 @@ def lfsr_wave(feedback, n=2048, amp=44, alpha=0.28):
 
 def square_wave(harmonics=5, amp=96):
     """A band-limited square (odd harmonics only, 1/n weights): the same
-    note as the PCjr's pulse, minus the buzzing top end."""
+    note as the PCjr's pulse, minus the buzzing top end. With few
+    harmonics it is the page for high notes, which would alias otherwise."""
     out = bytearray()
     for i in range(256):
         v = sum(math.sin(2 * math.pi * k * i / 256) / k
                 for k in range(1, 2 * harmonics, 2))
         out.append(max(1, min(255, int(round(128 + amp * v * 4 / math.pi)))))
     return bytes(out)
+
+
+def sine_wave(amp=90):
+    return bytes(max(1, min(255, int(round(128 + amp * math.sin(
+        2 * math.pi * i / 256))))) for i in range(256))
 
 
 # Drum samples (played once: the last byte is 0, which halts the DOC) and
@@ -499,11 +505,30 @@ def drum_wave(kind, n=2048):
     return bytes(out)
 
 
+def buzz_wave(harmonics=12):
+    """A reed: a sawtooth with its middle harmonics pushed up, the nasal
+    buzz of a kazoo. One 256-byte cycle, like the square."""
+    vals = []
+    for i in range(256):
+        v = 0.0
+        for k in range(1, harmonics + 1):
+            a = 1.0 / k
+            if 3 <= k <= 6:
+                a *= 1.8
+            v += a * math.sin(2 * math.pi * k * i / 256 + 0.3 * k)
+        vals.append(v)
+    peak = max(abs(x) for x in vals)
+    return bytes(max(1, min(255, int(round(128 + 100 * x / peak))))
+                 for x in vals)
+
+
 def wave_block():
-    """41 pages for DOC RAM $8000: square, white noise, periodic noise,
-    then hat, snare and kick."""
-    return (square_wave() + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
-            + drum_wave(1) + drum_wave(2) + drum_wave(3))
+    """45 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
+    periodic noise, hat, snare, kick, the kazoo's reed, then squares with
+    3 and 2 harmonics and a sine for the highest notes."""
+    return (square_wave(5) + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
+            + drum_wave(1) + drum_wave(2) + drum_wave(3) + buzz_wave()
+            + square_wave(3) + square_wave(2) + sine_wave())
 
 
 def drum_events(ev):
@@ -544,6 +569,7 @@ TWEAK = {
     9: (0.45, 3, 0),
     33: (1.5, 0, 1),
 }
+BUZZ = {33}                      # the kazoo: a reed-like wave, not a flute
 
 
 def tweak_events(n, ev, lp):
@@ -559,6 +585,8 @@ def tweak_events(n, ev, lp):
             if v < 3 and octaves:
                 dv = max(MINDIV, dv >> octaves)
             vol = min(14, vol + quieter)
+            if v < 3 and n in BUZZ:
+                nb = 3
             st = (dv, vol, nb)
         out.append((tick, v, st))
     if lp is not None:

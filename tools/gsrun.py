@@ -221,6 +221,16 @@ class Mondo:
     # --- toolbox ----------------------------------------------------------
     def tool(self, numero):
         c = self.cpu
+        if numero == 0x1203:                        # SetHeartBeat(ptr)
+            self.hb = self.pop32()
+            self.hb_next = c.cicli + 46000
+            c.p &= ~0x01
+            return
+        if numero == 0x1303:                        # DelHeartBeat(ptr)
+            self.pop32()
+            self.hb = None
+            c.p &= ~0x01
+            return
         if numero in (0x0201, 0x0203, 0x0301, 0x0303, 0x0304, 0x0306,
                       0xCA04, 0x9004, 0x9104, 0x9204,
                       0x0212, 0x0312, 0x030E, 0x030F, 0x0310, 0x0314,

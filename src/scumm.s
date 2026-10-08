@@ -2287,7 +2287,10 @@ SuonoTick        lda   SndWaitT
                  stz   MusPend
                  jsr   PlayMus
 :nopend          jsr   MusTick
+                 lda   ZmHB                 ; the heartbeat runs the score;
+                 bne   :hb                  ; without it the main loop does
                  jsr   ZmTick
+:hb              jsr   ZmKick
                  jsr   MusWatchEgo
                  rts
 
@@ -3318,10 +3321,12 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     8550                 ; 6 + 128 slots of 16 + 41 waves
+ZMHEAD           =     13574                ; 6 + 128 slots of 16 + 45 waves
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
-ZMPAGES          =     41
+ZMPAGES          =     45
+ZMCACHE          =     24576                ; short sounds, kept after their first play
+ZMSMALL          =     1500                 ; the longest sound that is kept
 
 LoadZMus         stz   ZmOn
                  stz   ZmCur
@@ -3341,7 +3346,7 @@ LoadZMus         stz   ZmOn
                  PushWord #$C000
                  jsr   GetBlock
                  bcc   :gotidx
-                 bra   :chiudi
+                 jmp   :chiudi
 :gotidx          lda   BlockLo
                  sta   zpMusI
                  sta   ReadBuf
@@ -3366,18 +3371,40 @@ LoadZMus         stz   ZmOn
                  bcs   :no
                  lda   BlockLo
                  sta   zpMus
+                 sta   ZmBufBase
                  lda   BlockHi
                  sta   zpMus+2
+                 sta   ZmBufBase+2
+* A cache for the short sounds (footsteps, clicks): playing one must not
+* mean opening the file again.
+                 stz   ZmCacheBase
+                 stz   ZmCacheBase+2
+                 PushLong #ZMCACHE
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcs   :nocache
+                 lda   BlockLo
+                 sta   ZmCacheBase
+                 lda   BlockHi
+                 sta   ZmCacheBase+2
+:nocache         lda   #2                   ; offset 0 means "not cached"
+                 sta   ZmCacheUsed
+                 ldx   #254
+:clr             stz   ZmCacheOff,x
+                 dex
+                 dex
+                 bpl   :clr
                  jsr   ZmDocWaves
                  lda   #1
                  sta   ZmOn
+                 jsr   ZmHBOn
 :no              rts
 :chiudi          jsl   $E100A8
                  dw    CloseGS
                  adrl  CloseParm
                  rts
 
-* The waves go to DOC RAM $8000, 41 pages: one is the square wave.
+* The waves go to DOC RAM $8000, 45 pages: one is the square wave.
 ZmDocWaves       lda   zpMusI
                  clc
                  adc   #ZMWAVES
@@ -3467,7 +3494,12 @@ ZmRest           beq   :nessuno
 :nessuno         rts
 
 * ZmStart - A = sound to start. Carry set: the game has no such sound.
-ZmStart          sta   ZmNew
+ZmStart          inc   ZmLock                 ; the beat leaves the score alone
+                 jsr   ZmStart0
+                 dec   ZmLock
+                 rts
+
+ZmStart0         sta   ZmNew
                  sta   Vars+VO_LASTSND
                  cmp   #1
                  bcc   :niente              ; 0 is no sound
@@ -3538,6 +3570,22 @@ ZmChain          sta   ZmId
                  lda   ZmId
                  jsr   ZmEntry
                  sty   ZmY
+                 lda   ZmId                 ; already in memory?
+                 asl   a
+                 tax
+                 lda   ZmCacheOff,x
+                 beq   :disco
+                 clc
+                 adc   ZmCacheBase
+                 sta   zpMus
+                 lda   ZmCacheBase+2
+                 adc   #0
+                 sta   zpMus+2
+                 jmp   :letto
+:disco           lda   ZmBufBase
+                 sta   zpMus
+                 lda   ZmBufBase+2
+                 sta   zpMus+2
                  lda   #SufZMus
                  sta   zpStr
                  lda   #^SufZMus
@@ -3568,7 +3616,9 @@ ZmChain          sta   ZmId
                  lda   zpMus+2
                  sta   ReadBuf+2
                  jsr   ReadAndClose
-                 lda   ZmY
+                 jsr   ZmKeep
+:letto           ldy   ZmY
+                 tya
                  clc
                  adc   #10
                  tay
@@ -3585,12 +3635,67 @@ ZmChain          sta   ZmId
                  sta   ZmWait
                  lda   ZmId
                  sta   ZmCur
+                 stz   ZmMiss               ; the score starts when it is loaded
                  stz   Vars+VO_MUSTIMER     ; a new sound starts its timer at 0
                  clc
                  rts
 
+* ZmKeep - the sound just read (ZmId, ReadCount bytes at zpMus) goes into
+* the cache if it is short and there is room; zpMus then points there.
+ZmKeep           lda   ReadCount
+                 cmp   #ZMSMALL+1
+                 bcs   :fine
+                 lda   ZmCacheBase
+                 ora   ZmCacheBase+2
+                 beq   :fine
+                 lda   ReadCount
+                 inc   a
+                 and   #$FFFE
+                 sta   ZmTmp
+                 clc
+                 adc   ZmCacheUsed
+                 cmp   #ZMCACHE
+                 bcs   :fine
+                 lda   ZmCacheUsed
+                 clc
+                 adc   ZmCacheBase
+                 sta   zpDoc
+                 lda   ZmCacheBase+2
+                 adc   #0
+                 sta   zpDoc+2
+                 ldy   #0
+:cp              lda   [zpMus],y
+                 sta   [zpDoc],y
+                 iny
+                 iny
+                 cpy   ZmTmp
+                 bcc   :cp
+                 lda   ZmId
+                 asl   a
+                 tax
+                 lda   ZmCacheUsed
+                 sta   ZmCacheOff,x
+                 clc
+                 adc   ZmTmp
+                 sta   ZmCacheUsed
+                 lda   zpDoc
+                 sta   zpMus
+                 lda   zpDoc+2
+                 sta   zpMus+2
+:fine            rts
+
+ZmBufBase        ds    4
+ZmCacheBase      ds    4
+ZmCacheUsed      ds    2
+ZmCacheOff       ds    256
+
 * ZmStop - A = sound: stop it if it plays, forget it if it waits.
-ZmStop           cmp   ZmNext
+ZmStop           inc   ZmLock
+                 jsr   ZmStop0
+                 dec   ZmLock
+                 rts
+
+ZmStop0          cmp   ZmNext
                  bne   :cur
                  stz   ZmNext
 :cur             cmp   ZmCur
@@ -3598,20 +3703,39 @@ ZmStop           cmp   ZmNext
                  jmp   ZmFine
 :fine            rts
 
-ZmStopAll        lda   ZmOn
+ZmStopAll        inc   ZmLock
+                 lda   ZmOn
                  beq   :fine
                  stz   ZmNext
                  stz   ZmCur
                  jsr   ZmHaltAll
-:fine            rts
+:fine            dec   ZmLock
+                 rts
 
 * The playing sound is over: halt, and bring in the one that was waiting.
 ZmFine           jsr   ZmHaltAll
                  stz   ZmCur
                  lda   ZmNext
                  beq   :fine
+                 lda   ZmInBeat             ; in the interrupt: no disk. The
+                 bne   :fine                ; main loop starts what waits
                  stz   ZmNext
                  jsr   ZmChain
+:fine            rts
+
+* ZmKick - main loop: a sound that was waiting starts once the one playing
+* has ended (the beat cannot read the file).
+ZmKick           lda   ZmOn
+                 beq   :fine
+                 lda   ZmCur
+                 bne   :fine
+                 lda   ZmNext
+                 beq   :fine
+                 inc   ZmLock
+                 lda   ZmNext
+                 stz   ZmNext
+                 jsr   ZmChain
+                 dec   ZmLock
 :fine            rts
 
 * ZmIsRun - A = sound. A = 1 if it plays or waits to.
@@ -3627,15 +3751,19 @@ ZmIsRun          beq   :no
 
 * Once a frame: bring the clock on and fire what is due.
 ZmTick           lda   ZmOn
-                 beq   :rts
+                 beq   :out
                  lda   ZmCur
-                 beq   :rts
+                 beq   :out
                  lda   Elapsed
-                 beq   :rts                 ; busy loop: do not eat the score
+                 beq   :out                 ; busy loop: do not eat the score
                  cmp   #31
-                 bcc   :add
+                 bcc   :go
                  lda   #30                  ; real time up to half a second
-:add             sta   ZmTmp
+:go              jmp   ZmAdv
+:out             rts
+
+* ZmAdv - A ticks have gone by: bring the score on and fire what is due.
+ZmAdv            sta   ZmTmp
                  lda   ZmWait
                  sec
                  sbc   ZmTmp
@@ -3742,8 +3870,27 @@ ZmVoice          lda   ZmCtl
 * which wave: the square for the tones, one of two noises for voice 3
                  lda   #0
                  cpx   #6
-                 bcc   :quale
-                 lda   ZmDrumC              ; a sampled drum?
+                 bcs   :isnoise
+                 lda   ZmCtl                ; a tone: the reed, or a square
+                 and   #$0080               ; whose harmonics fit the pitch
+                 beq   :banda
+                 lda   #41
+                 bra   :quale
+:banda           lda   ZmFo                 ; high notes alias on 256 bytes
+                 and   #$3FFF
+                 ldy   #0
+                 cmp   #5500
+                 bcc   :pg
+                 ldy   #42
+                 cmp   #11000
+                 bcc   :pg
+                 ldy   #43
+                 cmp   #18500
+                 bcc   :pg
+                 ldy   #44
+:pg              tya
+                 bra   :quale
+:isnoise         lda   ZmDrumC              ; a sampled drum?
                  beq   :rumore
                  asl   a
                  asl   a
@@ -3791,6 +3938,80 @@ ZmHaltV          lda   ZmRun,x
 :fine            rts
 
 ZmDrumC         ds    2
+ZmLock           ds    2      ; main loop is changing the score
+ZmMiss           ds    2      ; beats skipped because of it
+ZmInBeat         ds    2
+ZmHB             ds    2      ; the heartbeat task is installed
+
+* The heartbeat task (Misc Tools, 60 Hz): the score must not wait for a
+* long screen or a disk read. The block: link, count, $A5A5, code.
+ZmHBBlock        adrl  0
+ZmHBCnt          dw    1
+                 dw    $A5A5
+                 php                        ; JSL from the tool: save it all
+                 rep   #$30
+                 pha
+                 phx
+                 phy
+                 phd
+                 phb
+                 phk
+                 plb
+                 lda   GameDP
+                 tcd
+                 lda   ZmOn
+                 beq   :out
+                 lda   ZmLock
+                 bne   :skip
+                 lda   ZmCur
+                 beq   :out
+                 lda   ZmMiss               ; the beats missed come too
+                 inc   a
+                 cmp   #31
+                 bcc   :ok
+                 lda   #30
+:ok              stz   ZmMiss
+                 ldx   #1
+                 stx   ZmInBeat
+                 jsr   ZmAdv
+                 stz   ZmInBeat
+                 bra   :out
+:skip            lda   ZmMiss
+                 cmp   #30
+                 bcs   :out
+                 inc   ZmMiss
+:out             lda   #1                   ; run again at the next beat
+                 sta   ZmHBCnt
+                 plb
+                 pld
+                 ply
+                 plx
+                 pla
+                 plp
+                 rtl
+
+* ZmHBOn - once the score is loaded: ask for the beat.
+ZmHBOn           lda   ZmHB
+                 bne   :fine
+                 stz   ZmLock
+                 stz   ZmMiss
+                 stz   ZmInBeat
+                 lda   #1
+                 sta   ZmHBCnt
+                 PushPtr ZmHBBlock
+                 _SetHeartBeat
+                 bcs   :fine
+                 lda   #1
+                 sta   ZmHB
+:fine            rts
+
+ZmHBOff          lda   ZmHB
+                 beq   :fine
+                 stz   ZmHB
+                 stz   ZmOn
+                 PushPtr ZmHBBlock
+                 _DelHeartBeat
+:fine            rts
 ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
 
 * ZmVolOf - A = volume step, A = what the DOC register gets.
@@ -3869,6 +4090,8 @@ ZmWrite          php
                  lda   #0                   ; 256 bytes
                  ldy   ZmKindN
                  beq   :dimok
+                 cpy   #41
+                 bcs   :dimok
                  lda   #$18                 ; 2048 bytes
 :dimok           jsr   DocWr
                  ldx   ZmX
@@ -3887,7 +4110,12 @@ ZmWrite          php
                  rts
 
 * The sound level changed (Apple-7/9, mute): the voices sounding now.
-ZmApplyVol       ldx   #0
+ZmApplyVol       inc   ZmLock
+                 jsr   ZmApplyVol0
+                 dec   ZmLock
+                 rts
+
+ZmApplyVol0      ldx   #0
 :lp              lda   ZmRun,x
                  beq   :next
                  phx
@@ -17234,7 +17462,8 @@ DiskError        _InitCursor
                  bra   Shutdown
 
 NoMem            anop
-Shutdown         jsr   FermaSf
+Shutdown         jsr   ZmHBOff
+                 jsr   FermaSf
                  lda   SndOn
                  beq   :nosnd
                  PushWord #$FFFF
