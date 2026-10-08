@@ -987,7 +987,7 @@ ChiediUscita     _HideCursor
                  jsr   DrawRoom
 :niente          jsr   DrawMsg
                  rts
-:si              brl   Shutdown
+:si              jmp   Shutdown
 
 *=======================================================================
 * PausaGioco - SPACE, as in the DOS interpreter. The picture stays.
@@ -3318,10 +3318,10 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     6406                 ; 6 + 128 slots of 16 + 17 waves
+ZMHEAD           =     8550                 ; 6 + 128 slots of 16 + 41 waves
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
-ZMPAGES          =     17
+ZMPAGES          =     41
 
 LoadZMus         stz   ZmOn
                  stz   ZmCur
@@ -3377,7 +3377,7 @@ LoadZMus         stz   ZmOn
                  adrl  CloseParm
                  rts
 
-* The waves go to DOC RAM $8000, 17 pages: one is the square wave.
+* The waves go to DOC RAM $8000, 41 pages: one is the square wave.
 ZmDocWaves       lda   zpMusI
                  clc
                  adc   #ZMWAVES
@@ -3632,9 +3632,9 @@ ZmTick           lda   ZmOn
                  beq   :rts
                  lda   Elapsed
                  beq   :rts                 ; busy loop: do not eat the score
-                 cmp   #4
+                 cmp   #31
                  bcc   :add
-                 lda   #3                   ; hitch: lag a little, never race
+                 lda   #30                  ; real time up to half a second
 :add             sta   ZmTmp
                  lda   ZmWait
                  sec
@@ -3674,12 +3674,36 @@ ZmEvent          ldy   ZmPtr
                  beq   :fine
                  cmp   #4
                  beq   :timer
+                 cmp   #6
+                 beq   :drum
                  cmp   #3
                  bcc   :voce
                  beq   :voce
                  bra   :prossimo            ; 7: a pause only
 :timer           lda   ZmFo
                  sta   Vars+VO_MUSTIMER
+                 bra   :prossimo
+* 6: a drum hit on voice 3. The two top bits of the frequency say which
+* drum (1 hat, 2 snare, 3 kick): a sampled wave that plays once and stops.
+:drum            lda   ZmFo
+                 xba
+                 and   #$00C0
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 sta   ZmDrumC
+                 lda   ZmFo
+                 and   #$3FFF
+                 sta   ZmFo
+                 lda   ZmCtl
+                 and   #$FFF8
+                 ora   #3
+                 sta   ZmCtl
+                 jsr   ZmVoice
+                 stz   ZmDrumC
                  bra   :prossimo
 :voce            jsr   ZmVoice
 :prossimo        ldy   ZmPtr
@@ -3719,7 +3743,15 @@ ZmVoice          lda   ZmCtl
                  lda   #0
                  cpx   #6
                  bcc   :quale
-                 lda   ZmCtl
+                 lda   ZmDrumC              ; a sampled drum?
+                 beq   :rumore
+                 asl   a
+                 asl   a
+                 asl   a
+                 clc
+                 adc   #9                   ; pages 17, 25, 33
+                 bra   :quale
+:rumore          lda   ZmCtl
                  and   #$0080
                  bne   :bianco
                  lda   #9                   ; periodic noise: page 9
@@ -3758,6 +3790,7 @@ ZmHaltV          lda   ZmRun,x
                  jsr   DocWr
 :fine            rts
 
+ZmDrumC         ds    2
 ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
 
 * ZmVolOf - A = volume step, A = what the DOC register gets.

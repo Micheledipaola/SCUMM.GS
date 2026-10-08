@@ -403,6 +403,9 @@ def pack_events(events, k0=None):
             ctl, fo = 5, 0
         elif st is None:
             ctl, fo = v | (15 << 3), 0
+        elif v == 6:
+            ctl = 6 | (min(14, st[1] + 1) << 3)
+            fo = doc_fo(DRUM_HZ[st[0]]) | (st[0] << 14)
         elif v < 3:
             ctl = v | (st[1] << 3)
             fo = doc_fo(PCJR_CLK / st[0] * WAVE_LEN)
@@ -468,9 +471,68 @@ def square_wave(harmonics=5, amp=96):
     return bytes(out)
 
 
+# Drum samples (played once: the last byte is 0, which halts the DOC) and
+# the rate each is meant to run at.
+DRUM_HZ = {1: 12000, 2: 9000, 3: 5000}          # hat, snare, kick
+DRUM_OF_DIV = {32: 1, 64: 2, 128: 3}            # the noise rate says which
+
+
+def drum_wave(kind, n=2048):
+    import numpy as np
+    rng = np.random.RandomState(7 + kind)
+    t = np.arange(n) / DRUM_HZ[kind]
+    nz = rng.uniform(-1, 1, n)
+    if kind == 1:                                # closed hat: bright, brief
+        x = np.diff(nz, prepend=0) * np.exp(-t / 0.030)
+    elif kind == 2:                              # snare: body plus a rattle
+        lp = np.convolve(nz, np.ones(3) / 3, mode='same')
+        x = (0.8 * np.diff(lp, prepend=0) * np.exp(-t / 0.060)
+             + 0.7 * np.sin(2 * np.pi * 185 * t) * np.exp(-t / 0.045))
+    else:                                        # kick: a falling sine
+        f = 45 + 95 * np.exp(-t / 0.030)
+        ph = 2 * np.pi * np.cumsum(f) / DRUM_HZ[kind]
+        x = np.sin(ph) * np.exp(-t / 0.110)
+        x[:40] += 0.5 * nz[:40] * np.linspace(1, 0, 40)
+    x = x / max(1e-9, np.abs(x).max())
+    out = bytearray(max(1, min(255, int(round(128 + 112 * v)))) for v in x)
+    out[-1] = 0
+    return bytes(out)
+
+
 def wave_block():
-    """17 pages for DOC RAM $8000: square, white noise, periodic noise."""
-    return square_wave() + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
+    """41 pages for DOC RAM $8000: square, white noise, periodic noise,
+    then hat, snare and kick."""
+    return (square_wave() + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
+            + drum_wave(1) + drum_wave(2) + drum_wave(3))
+
+
+def drum_events(ev):
+    """In a piece whose noise voice is a drum kit (rates 32, 64, 128), each
+    new hit becomes a sample: an attack is a halt (so the sample starts
+    over) followed by a type-6 event; the decay that follows only moves
+    the volume."""
+    noise = [st for _, v, st in ev if v == 3 and st is not None and st[2] == 2]
+    if len(noise) < 100:
+        return ev
+    if sum(1 for st in noise if st[0] in DRUM_OF_DIV) < 0.9 * len(noise):
+        return ev
+    out = []
+    prev = None
+    for tick, v, st in ev:
+        if v != 3:
+            out.append((tick, v, st))
+            continue
+        if st is None or st[2] != 2 or st[0] not in DRUM_OF_DIV:
+            prev = None
+            out.append((tick, v, st))
+            continue
+        kind = DRUM_OF_DIV[st[0]]
+        attack = (prev is None or prev[0] != kind or st[1] < prev[1] - 1)
+        if attack:
+            out.append((tick, 3, None))
+        out.append((tick, 6, (kind, st[1])))
+        prev = (kind, st[1])
+    return out
 
 
 # Taste adjustments, made on the player's feedback after listening to the
@@ -527,6 +589,7 @@ def build(datadir, out, verbose=True):
             table.append((0, 0, 0, 0, 0xFFFF, 0))
             continue
         ev, lp = tweak_events(n, ev, lp)
+        ev = drum_events(ev)
         pk, loff = pack_events(ev, lp)
         if lp is None:
             ltick, loff = 0xFFFF, 0
