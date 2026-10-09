@@ -375,6 +375,16 @@ class Mondo:
             self.tick = self.cpu.passi // self.passi_per_tick
             self.metti32(self.tick)
             return
+        if numero == 0x0E08:                        # FFStartSound(gen, block)
+            self.pop32(), self.pop16()
+            return
+        if numero == 0x0F08:                        # FFStopSound(gen)
+            self.pop16()
+            return
+        if numero == 0x1408:                        # FFSoundDoneStatus(gen)
+            self.pop16()
+            self.metti16(0)
+            return
         raise RuntimeError(f"tool ${numero:04X} non previsto {self.cpu.dove()}")
 
     # --- GS/OS --------------------------------------------------------

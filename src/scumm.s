@@ -2510,9 +2510,14 @@ ActorSounds      ldx   #0
 hStartSound      jsr   VOB1
 StartSndA        ldx   ZmOn
                  beq   :vecchio
+                 pha
+                 jsr   ZmHas                ; Maniac: only the music is in
+                 bcs   :sfx                 ; ZMUS, its effects stay samples
+                 pla
                  jsr   ZmStart
                  stz   Esito
                  rts
+:sfx             pla
 :vecchio         pha
                  jsr   TryMus
                  bcc   :mus
@@ -2604,6 +2609,10 @@ hIsSound         jsr   FetchB
                  sta   MusTmp
                  ldx   ZmOn
                  beq   :vecchio
+                 lda   MusTmp
+                 jsr   ZmHas
+                 bcs   :vecchio
+                 lda   MusTmp
                  jsr   ZmIsRun
                  ldx   DestVar
                  sta   Vars,x
@@ -3464,6 +3473,23 @@ ZmEntry          asl   a
                  clc
                  adc   #6
                  tay
+                 rts
+
+* ZmHas - A = sound. Carry clear if ZMUS has it, set if not.
+ZmHas            cmp   #128
+                 bcs   :no
+                 cmp   #1
+                 bcc   :no
+                 jsr   ZmEntry
+                 iny
+                 iny
+                 iny
+                 iny
+                 lda   [zpMusI],y
+                 beq   :no
+                 clc
+                 rts
+:no              sec
                  rts
 
 * ZmPrio / ZmRest - A = sound (0 = none), A = its priority / restartable.

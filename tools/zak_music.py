@@ -594,7 +594,7 @@ def tweak_events(n, ev, lp):
     return out, lp
 
 
-def build(datadir, out, verbose=True):
+def build(datadir, out, verbose=True, only=None, tweak=True):
     ix = Index(datadir)
     nsnd = len(ix.sounds)
     if nsnd > NSLOTS:
@@ -606,7 +606,7 @@ def build(datadir, out, verbose=True):
     stats = []
     for n in range(nsnd):
         blob = sound_blob(ix, n, cache)
-        if blob is None:
+        if blob is None or (only is not None and n not in only):
             table.append((0, 0, 0, 0, 0xFFFF, 0))
             continue
         try:
@@ -616,7 +616,8 @@ def build(datadir, out, verbose=True):
                 print(f'  sound {n}: {e!r}, skipped')
             table.append((0, 0, 0, 0, 0xFFFF, 0))
             continue
-        ev, lp = tweak_events(n, ev, lp)
+        if tweak:
+            ev, lp = tweak_events(n, ev, lp)
         ev = drum_events(ev)
         pk, loff = pack_events(ev, lp)
         if lp is None:
@@ -696,4 +697,8 @@ if __name__ == '__main__':
     if len(a) >= 4 and a[2] == '--wav':
         render_wav(a[0], int(a[3]), a[4])
     else:
-        build(a[0], a[1])
+        only = None
+        if '--only' in a:
+            only = {int(x) for x in a[a.index('--only') + 1].split(',')}
+        # the taste tweaks are Zak's: sound numbers mean other things in Maniac
+        build(a[0], a[1], only=only, tweak='--plain' not in a)

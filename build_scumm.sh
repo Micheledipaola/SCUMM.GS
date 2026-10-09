@@ -143,8 +143,11 @@ if [ -f stage/MM/SFXI ]; then
   cp stage/MM/SFX* "$ROOT/cache_sfx/"
 fi
 
-echo "==> music omitted (SFX only)"
-rm -f stage/MM/MUSI stage/MM/MUS0 stage/MM/MUSQ
+# Maniac: the music (startMusic 50, 55, 58, 70) is the game's own PCjr score
+# run offline, like Zak's; its effects stay the Amiga samples.
+echo "==> Maniac: music (ZMUS)"
+rm -f stage/MM/MUSI stage/MM/MUS0 stage/MM/MUSQ stage/MM/ZMUS
+python3 "$ROOT/tools/zak_music.py" "$SRC" stage/MM/ZMUS --only 50,55,58,70 --plain | tail -1
 
 echo "==> Finder icon"
 # Michele's icon, forks and all. The resource fork is what the Finder
@@ -185,7 +188,7 @@ fi
 
 echo "SCUMM=Type(B3),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)" \
   > stage/_FileInformation.txt
-for f in stage/MM/L??.LFL stage/MM/SFX* stage/MM/MUS* stage/MM/SAVE[0-9]; do
+for f in stage/MM/L??.LFL stage/MM/SFX* stage/MM/MUS* stage/MM/ZMUS stage/MM/SAVE[0-9]; do
   [ -f "$f" ] || continue
   echo "$(basename "$f")=Type(06),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
 done > stage/MM/_FileInformation.txt
