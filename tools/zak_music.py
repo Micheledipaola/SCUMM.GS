@@ -409,6 +409,8 @@ def pack_events(events, k0=None):
         elif v < 3:
             ctl = v | (st[1] << 3) | (0x80 if st[2] == 3 else 0)
             fo = doc_fo(PCJR_CLK / st[0] * WAVE_LEN)
+            if st[2] == 4:                              # a triangle (NES scores)
+                fo |= 0x8000
         else:
             ctl = 3 | (min(14, st[1] + 1) << 3) | (0x80 if st[2] == 2 else 0)   # a step softer
             fo = doc_fo(2 * PCJR_CLK / st[0])
@@ -472,6 +474,15 @@ def square_wave(harmonics=5, amp=96):
     return bytes(out)
 
 
+def triangle_wave(amp=100):
+    out = bytearray()
+    for i in range(256):
+        x = i / 256.0
+        v = 4 * x - 1 if x < 0.5 else 3 - 4 * x
+        out.append(max(1, min(255, int(round(128 + amp * v)))))
+    return bytes(out)
+
+
 def sine_wave(amp=90):
     return bytes(max(1, min(255, int(round(128 + amp * math.sin(
         2 * math.pi * i / 256))))) for i in range(256))
@@ -523,12 +534,12 @@ def buzz_wave(harmonics=12):
 
 
 def wave_block():
-    """45 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
+    """46 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
     periodic noise, hat, snare, kick, the kazoo's reed, then squares with
-    3 and 2 harmonics and a sine for the highest notes."""
+    3 and 2 harmonics a sine for the highest notes and a triangle (the NES scores)."""
     return (square_wave(5) + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
             + drum_wave(1) + drum_wave(2) + drum_wave(3) + buzz_wave()
-            + square_wave(3) + square_wave(2) + sine_wave())
+            + square_wave(3) + square_wave(2) + sine_wave() + triangle_wave())
 
 
 def drum_events(ev):

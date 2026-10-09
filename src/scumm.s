@@ -3404,10 +3404,10 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     13574                ; 6 + 128 slots of 16 + 45 waves
+ZMHEAD           =     13830                ; 6 + 128 slots of 16 + 46 waves
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
-ZMPAGES          =     45
+ZMPAGES          =     46
 ZMCACHE          =     24576                ; short sounds, kept after their first play
 ZMSMALL          =     1500                 ; the longest sound that is kept
 
@@ -3487,7 +3487,7 @@ LoadZMus         stz   ZmOn
                  adrl  CloseParm
                  rts
 
-* The waves go to DOC RAM $8000, 45 pages: one is the square wave.
+* The waves go to DOC RAM $8000, 46 pages: one is the square wave.
 ZmDocWaves       lda   zpMusI
                  clc
                  adc   #ZMWAVES
@@ -3971,7 +3971,13 @@ ZmVoice          lda   ZmCtl
                  lda   #0
                  cpx   #6
                  bcs   :isnoise
-                 lda   ZmCtl                ; a tone: the reed, or a square
+                 lda   ZmFo                 ; a tone: bit 15 of the frequency
+                 bpl   :nontri              ; says triangle (NES scores)
+                 and   #$7FFF
+                 sta   ZmFo
+                 lda   #45
+                 bra   :quale
+:nontri          lda   ZmCtl                ; the reed, or a square
                  and   #$0080               ; whose harmonics fit the pitch
                  beq   :banda
                  lda   #41
