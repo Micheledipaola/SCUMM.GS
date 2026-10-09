@@ -143,11 +143,21 @@ if [ -f stage/MM/SFXI ]; then
   cp stage/MM/SFX* "$ROOT/cache_sfx/"
 fi
 
-# Maniac: the music (startMusic 50, 55, 58, 70) is the game's own PCjr score
-# run offline, like Zak's; its effects stay the Amiga samples.
-echo "==> Maniac: music (ZMUS)"
+# Maniac: the Amiga scores (sounds 50 and 58) on the DOC, from the Amiga
+# LFL folder (data-amiga) or, without it, from the copy made earlier.
+echo "==> Maniac: Amiga music (MUSI, MUS0, MUSQ)"
 rm -f stage/MM/MUSI stage/MM/MUS0 stage/MM/MUSQ stage/MM/ZMUS
-python3 "$ROOT/tools/zak_music.py" "$SRC" stage/MM/ZMUS --only 50,55,58,70 --plain | tail -1
+mkdir -p "$ROOT/music"
+[ -f "$ROOT/music/map.txt" ] || printf 'intro 58\namiga50 50\namiga58 58\n' > "$ROOT/music/map.txt"
+if [ -d "$ROOT/data-amiga" ]; then
+  python3 "$ROOT/tools/pack_music.py" --amiga-2mg "$ROOT/data-amiga" --map "$ROOT/music/map.txt" --out stage/MM/MUS | tail -3
+  mkdir -p "$ROOT/cache_mus" && cp stage/MM/MUS[I0Q] "$ROOT/cache_mus/"
+elif [ -f "$ROOT/cache_mus/MUSI" ]; then
+  cp "$ROOT"/cache_mus/MUS* stage/MM/
+else
+  echo "no Amiga music available - Maniac plays the PCjr score" >&2
+  python3 "$ROOT/tools/zak_music.py" "$SRC" stage/MM/ZMUS --only 50,55,58,70 --plain | tail -1
+fi
 
 echo "==> Finder icon"
 # Michele's icon, forks and all. The resource fork is what the Finder

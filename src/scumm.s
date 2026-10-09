@@ -166,6 +166,7 @@ SFXGEN           =     $0101          ; ch 0, generator 1, free-form (TN #37)
 SFXSTOP          =     $0002          ; bitmask: generator 1
 MUSVOL           =     140            ; DOC volume (0-255); 200 clipped 4 voices
 MUSIDX           =     256
+MUSTRK           =     40000                ; one Amiga track's events
 MUSSEQ           =     16384
 
 VAR_ROOM         =     4
@@ -2690,8 +2691,78 @@ hIsSound         jsr   FetchB
 *=======================================================================
 LoadMus          stz   MusReady
                  stz   MusOn
-                 jsr   LoadZMus        ; the game's own PCjr sounds, if a ZMUS is on the disk
-                 rts                   ; no Amiga score: its samples sounded wrong
+                 stz   ZmOn
+                 lda   SndOn
+                 bne   :doc
+                 rts
+:doc             lda   #SufMusI
+                 sta   zpStr
+                 lda   #^SufMusI
+                 sta   zpStr+2
+                 jsr   CopiaSuf
+                 jsr   OpenTail
+                 bcc   :aperto
+                 jmp   LoadZMus        ; no Amiga score on the disk: the PCjr one
+:aperto          PushLong #MUSIDX
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcc   :gotidx
+                 jmp   :chiudi
+:gotidx          lda   BlockLo
+                 sta   zpMusI
+                 sta   ReadBuf
+                 lda   BlockHi
+                 sta   zpMusI+2
+                 sta   ReadBuf+2
+                 lda   #MUSIDX
+                 sta   ReadCount
+                 stz   ReadCount+2
+                 jsr   ReadAndClose
+                 ldy   #0
+                 lda   [zpMusI],y
+                 cmp   #$4D47               ; 'G','M'
+                 bne   :no
+                 ldy   #2
+                 lda   [zpMusI],y
+                 cmp   #$5355               ; 'U','S'
+                 bne   :no
+* the samples: a 32K bank, page aligned, into DOC RAM $8000
+                 PushLong #32768+256
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcs   :no
+                 lda   BlockLo
+                 clc
+                 adc   #255
+                 and   #$FF00
+                 sta   MusPlayLo
+                 sta   ReadBuf
+                 lda   BlockHi
+                 sta   MusPlayHi
+                 sta   ReadBuf+2
+                 jsr   ApriMus0
+                 bcs   :no
+                 lda   #32768
+                 sta   ReadCount
+                 stz   ReadCount+2
+                 jsr   ReadAndClose
+                 jsr   DocCopyWaves
+* room for the track being played
+                 PushLong #MUSTRK
+                 PushWord #$C000
+                 jsr   GetBlock
+                 bcs   :no
+                 lda   BlockLo
+                 sta   zpMus
+                 lda   BlockHi
+                 sta   zpMus+2
+                 lda   #1
+                 sta   MusReady
+:no              rts
+:chiudi          jsl   $E100A8
+                 dw    CloseGS
+                 adrl  CloseParm
+                 rts
 
 ApriMus0         lda   #SufMus0
                  sta   zpStr
@@ -17590,6 +17661,8 @@ PathTail         ds    16
 SufSfxI          asc   'SFXI'
                  hex   00
 SufSfx           asc   'SFX'
+SufMusI          asc   'MUSI'
+                 hex   00
 SufMus0          asc   'MUS0'
                  hex   00
 SufMusQ          asc   'MUSQ'
