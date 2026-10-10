@@ -8309,6 +8309,35 @@ AssegnaCasella   ldx   ActIdx
                  jsr   RimettiInBox
 :niente          rts
 
+* Maniac: a putActor one step off a flat box (the mummy in the bathtub
+* stands at y 48, the box is the line y 46) must still take that box's
+* mask or the curtain does not hide him. Only the box is kept, the
+* actor does not move, and only when it is really close.
+MmBoxVicina      ldx   ActIdx
+                 lda   ActRoom,x
+                 cmp   CurRoom
+                 bne   :no
+                 lda   NumBox
+                 beq   :no
+                 lda   ActX,x
+                 sta   BoxQx
+                 lda   ActY,x
+                 sta   BoxQy
+                 jsr   CasellaDelPunto
+                 cmp   #$FFFF
+                 bne   :no
+                 jsr   AvvicinaPunto
+                 lda   BoxScelta
+                 cmp   #$FFFF
+                 beq   :no
+                 lda   BoxBest
+                 cmp   #4
+                 bcs   :no
+                 ldx   ActIdx
+                 lda   BoxScelta
+                 sta   ActBox,x
+:no              rts
+
 *=======================================================================
 * ProssimaCasella - from BoxDa to BoxA, which box to cross next
 *=======================================================================
@@ -10382,7 +10411,10 @@ hPutActor        jsr   VOB1
                  lda   ActArg2
                  sta   ActY,x
                  lda   IsZak
-                 beq   :mostra
+                 bne   :zakput
+                 jsr   MmBoxVicina
+                 bra   :mostra
+:zakput          ldx   ActIdx
                  lda   ActMoving,x          ; putActor stops a walk: the
                  beq   :giafermo            ; cycle has to stand too, or
                  stz   ActMoving,x          ; he keeps marching in place
