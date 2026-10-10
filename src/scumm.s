@@ -8632,6 +8632,27 @@ ProssimaTappa    lda   IsZak
                  brl   :dritto
 :mmprox          sta   BoxProx
                  ldx   ActIdx
+                 cmp   ActBox,x
+                 bne   :mmcross
+* The matrix says "next box: the one you are in" for a box that has no way
+* in (the bathtub, row of its own): do not walk straight into it. Go to
+* the point of this box nearest to the goal and stop there.
+                 lda   ActFinX,x
+                 sta   BoxQx
+                 lda   ActFinY,x
+                 sta   BoxQy
+                 lda   ActBox,x
+                 jsr   PuntoNellaCasella
+                 ldx   ActIdx
+                 lda   BoxCx
+                 sta   ActDstX,x
+                 lda   BoxCy
+                 sta   ActDstY,x
+                 lda   #1
+                 sta   ActUltima,x
+                 stz   ActErr,x
+                 brl   :controlla
+:mmcross         ldx   ActIdx
                  lda   ActX,x
                  sta   BoxQx
                  lda   ActY,x
