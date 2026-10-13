@@ -42,6 +42,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import v2tables as T
+import midi_zmus
 from lfl import Index
 
 TICK_HZ = 236                     # the player's own clock
@@ -534,12 +535,13 @@ def buzz_wave(harmonics=12):
 
 
 def wave_block():
-    """46 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
+    """76 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
     periodic noise, hat, snare, kick, the kazoo's reed, then squares with
     3 and 2 harmonics a sine for the highest notes and a triangle (the NES scores)."""
     return (square_wave(5) + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
             + drum_wave(1) + drum_wave(2) + drum_wave(3) + buzz_wave()
-            + square_wave(3) + square_wave(2) + sine_wave() + triangle_wave())
+            + square_wave(3) + square_wave(2) + sine_wave() + triangle_wave()
+            + midi_zmus.timbre_waves())
 
 
 def drum_events(ev):
@@ -605,7 +607,25 @@ def tweak_events(n, ev, lp):
     return out, lp
 
 
-def build(datadir, out, verbose=True, only=None, tweak=True):
+def midi_theme(path, ev):
+    """A MIDI file in place of sound n. The game's own score keeps one
+    thing worth keeping: the music-timer events its scripts wait for (a
+    credit changes, the camera pans). They are kept, squeezed in time so the
+    last one falls near the end of the arrangement."""
+    import mido
+    length = mido.MidiFile(path).length
+    tm = [(t, st) for t, v, st in ev if v == 4 and t < 160 * OUT_HZ]
+    if tm:
+        scale = length * OUT_HZ * 0.97 / (tm[-1][0] + 3 * OUT_HZ)
+        timers = [(int(round(t * scale)), st & 0xFFFF) for t, st in tm]
+    else:
+        timers = []
+    mev, _ = midi_zmus.build_events(path, timers)
+    pk = midi_zmus.pack(mev)
+    return pk, 0, [(mev[-1][0] if mev else 0, 5, None)]
+
+
+def build(datadir, out, verbose=True, only=None, tweak=True, themes=None):
     ix = Index(datadir)
     nsnd = len(ix.sounds)
     if nsnd > NSLOTS:
@@ -630,7 +650,11 @@ def build(datadir, out, verbose=True, only=None, tweak=True):
         if tweak:
             ev, lp = tweak_events(n, ev, lp)
         ev = drum_events(ev)
-        pk, loff = pack_events(ev, lp)
+        if themes and n in themes:
+            pk, loff, ev = midi_theme(themes[n], ev)
+            lp = None
+        else:
+            pk, loff = pack_events(ev, lp)
         if lp is None:
             ltick, loff = 0xFFFF, 0
         else:
@@ -712,4 +736,10 @@ if __name__ == '__main__':
         if '--only' in a:
             only = {int(x) for x in a[a.index('--only') + 1].split(',')}
         # the taste tweaks are Zak's: sound numbers mean other things in Maniac
-        build(a[0], a[1], only=only, tweak='--plain' not in a)
+        themes = {}
+        for x in a:
+            if x.startswith('--theme='):
+                n, path = x[8:].split('=', 1)
+                themes[int(n)] = path
+        build(a[0], a[1], only=only, tweak='--plain' not in a,
+              themes=themes or None)

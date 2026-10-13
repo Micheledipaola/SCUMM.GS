@@ -3404,10 +3404,11 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     13830                ; 6 + 128 slots of 16 + 46 waves
+ZMHEAD           =     21510                ; 6 + 128 slots of 16 + 76 waves
+ZXBASE           =     12                   ; first oscillator of the extra voices
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
-ZMPAGES          =     46
+ZMPAGES          =     76
 ZMCACHE          =     24576                ; short sounds, kept after their first play
 ZMSMALL          =     1500                 ; the longest sound that is kept
 
@@ -3907,7 +3908,11 @@ ZmEvent          ldy   ZmPtr
                  cmp   #3
                  bcc   :voce
                  beq   :voce
-                 bra   :prossimo            ; 7: a pause only
+                 lda   ZmCtl                ; 7: a pause only, unless bit 7
+                 and   #$0080               ; says one of the extra voices
+                 beq   :prossimo
+                 jsr   ZmExt
+                 bra   :prossimo
 :timer           lda   ZmFo
                  sta   Vars+VO_MUSTIMER
                  bra   :prossimo
@@ -4027,6 +4032,19 @@ ZmHaltAll        lda   ZmOn
                  inx
                  cpx   #8
                  bcc   :lp
+                 ldx   #0
+:ex              lda   ZxRun,x
+                 beq   :nx
+                 phx
+                 txa
+                 lsr   a
+                 sta   ZxN
+                 jsr   ZxHalt
+                 plx
+:nx              inx
+                 inx
+                 cpx   #32
+                 bcc   :ex
 :fine            rts
 
 * ZmHaltV - X = voice * 2.
@@ -4119,6 +4137,174 @@ ZmHBOff          lda   ZmHB
                  _DelHeartBeat
 :fine            rts
 ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
+*=======================================================================
+* ZmExt - the extra voices: sixteen oscillators from ZXBASE up
+*=======================================================================
+* A MIDI score needs more than the four voices of the PCjr. An event of
+* voice 7 with bit 7 set addresses oscillator n (low byte of the word):
+*   high byte 0   the volume step in the control byte (15 = halt it)
+*   high byte 1   a note: four more bytes follow, page, size code, frequency
+ZmExt            lda   ZmFo
+                 and   #$00FF
+                 sta   ZxN
+                 lda   ZmCtl
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 and   #$000F
+                 sta   ZmStepN
+                 lda   ZmFo
+                 xba
+                 and   #$00FF
+                 bne   :nota
+                 lda   ZmStepN
+                 cmp   #15
+                 bcs   :ferma
+                 lda   ZxN
+                 asl   a
+                 tax
+                 lda   ZxRun,x
+                 beq   :fine
+                 lda   ZmStepN
+                 sta   ZxStep,x
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jmp   DocWr
+:ferma           jmp   ZxHalt
+:fine            rts
+:nota            ldy   ZmPtr
+                 lda   [zpMus],y
+                 sta   ZxPgSz
+                 iny
+                 iny
+                 lda   [zpMus],y
+                 sta   ZxFr
+                 lda   ZmPtr
+                 clc
+                 adc   #4
+                 sta   ZmPtr
+                 lda   ZxN
+                 asl   a
+                 tax
+                 lda   ZmStepN
+                 sta   ZxStep,x
+                 lda   #1
+                 sta   ZxRun,x
+                 php
+                 sei
+                 jsr   ZxHaltReg            ; it starts from the top
+                 lda   ZxFr
+                 and   #$00FF
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$20
+                 tax
+                 lda   ZxFr
+                 xba
+                 and   #$00FF
+                 jsr   DocWr
+                 lda   ZmStepN
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxPgSz
+                 and   #$00FF
+                 clc
+                 adc   #$0080
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$80
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxPgSz
+                 xba
+                 and   #$00FF
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$C0
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxN                  ; free-running, side by side
+                 and   #1
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$A0
+                 tax
+                 pla
+                 jsr   DocWr
+                 plp
+                 rts
+
+* ZxHalt - oscillator ZxN stops. ZxHaltReg: only the register.
+ZxHalt           lda   ZxN
+                 asl   a
+                 tax
+                 stz   ZxRun,x
+ZxHaltReg        lda   ZxN
+                 and   #1
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 ora   #$0001
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$A0
+                 tax
+                 pla
+                 jmp   DocWr
+
+ZxVolTab         dw    150,122,100,82,67,55,45,37,30,25,20,16,13,11,8,0
+
+* ZxVolOf - A = volume step, A = what the DOC register gets.
+ZxVolOf          asl   a
+                 tax
+                 lda   ZxVolTab,x
+                 beq   :z
+                 pha
+                 lda   MusMute
+                 ora   MusLoadDuck
+                 bne   :muto
+                 pla
+                 ldx   MusLvl
+                 jmp   ScaleVol
+:muto            pla
+:z               lda   #0
+                 rts
+
+ZxN              ds    2
+ZxFr             ds    2
+ZxPgSz           ds    2
+ZxRun            ds    32     ; per extra voice: it is going
+ZxStep           ds    32     ; and its volume step
+
 
 * ZmVolOf - A = volume step, A = what the DOC register gets.
 ZmVolOf          asl   a
@@ -4241,6 +4427,27 @@ ZmApplyVol0      ldx   #0
                  inx
                  cpx   #8
                  bcc   :lp
+                 ldx   #0
+:ex              lda   ZxRun,x
+                 beq   :nx
+                 phx
+                 lda   ZxStep,x
+                 jsr   ZxVolOf
+                 sta   ZmTmp
+                 plx
+                 phx
+                 txa
+                 lsr   a
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 lda   ZmTmp
+                 jsr   DocWr
+                 plx
+:nx              inx
+                 inx
+                 cpx   #32
+                 bcc   :ex
                  rts
 
 *=======================================================================
