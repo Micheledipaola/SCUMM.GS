@@ -8261,8 +8261,20 @@ DentroCasella    pha
                  cmp   #2                   ; 2: only locked (Annie)
                  beq   :no
 :aperto          anop
-                 lda   BoxQy                ; one cell of slack above and on
-                 inc   a                    ; the sides: the door, the card
+* A locked box ($40) gets no slack: the point must really lie in it. With
+* the slack, Seattle's walk point for the tree branch (14,52) fell into
+* locked box 4 (one row below) instead of box 6, and Zak could not walk
+* into it ("I can't reach it").
+                 lda   #1
+                 sta   BoxSlack
+                 lda   BoxFlag
+                 and   #$00C0
+                 cmp   #$0040
+                 bne   :conslack
+                 stz   BoxSlack
+:conslack        lda   BoxQy                ; one cell of slack above and on
+                 clc
+                 adc   BoxSlack             ; the sides: the door, the card
                  cmp   BoxUy                ; and the rug sit on the edge.
                  bcc   :no                  ; No slack below: room 3 stairs
                  lda   BoxLy                ; box0 (mask 3) must not keep the
@@ -8270,11 +8282,13 @@ DentroCasella    pha
                  bcc   :no                  ; trails while walking down.
                  jsr   LatiACasella
                  lda   BoxQx
-                 inc   a
+                 clc
+                 adc   BoxSlack
                  cmp   BoxSx
                  bcc   :no
                  lda   BoxDx
-                 inc   a
+                 clc
+                 adc   BoxSlack
                  cmp   BoxQx
                  bcc   :no
                  clc
@@ -9647,9 +9661,19 @@ hEndCut          lda   IsZak
                  jsr   FollowCamera         ; mean going where he is
                  bra   :cursore
 :stanza          lda   CutRoom
+                 beq   :ego                 ; it began with no room at all
                  cmp   CurRoom
                  beq   :cursore
                  jsr   ChangeRoom
+                 bra   :cursore
+* Room 0 is no room: a scene that was opened before any room was loaded
+* (the F5 that skips Zak's intro: the game-start script puts the disk screen
+* on top of it) must not take us back to a black screen. Go where the
+* player character is, as when the camera follows him.
+:ego             lda   #CAM_SEGUI
+                 sta   CamMode
+                 lda   Vars+VO_EGO
+                 jsr   FollowCamera
 :cursore         lda   CutCursor
                  cmp   #3
                  bcc   :ok
@@ -18914,6 +18938,7 @@ BoxOff           ds    2
 NumBox           ds    2
 BoxLockOk        ds    2                    ; 1: locked+walk, 2: locked only
 BoxFlag          ds    2                    ; the box's own flag byte
+BoxSlack         ds    2                    ; 1: one cell of slack, 0: exact
 ClasseChiesta    ds    2                    ; classOf: the classes asked for
 DistIdxVero      ds    2                    ; getDist: ActIdx, to be put back
 PseudoVera       ds    2                    ; pseudoRoom: the real room
