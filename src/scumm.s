@@ -156,6 +156,7 @@ ZAKSCR           =     155            ; Zak scripts; Maniac's index has 179
 ZAKS1SOGNO       =     $0082          ; script 1: office ESC -> dream (ZakEnh)
 NVARS            =     256
 MAXOBJ           =     800
+GEOMAX           =     32                   ; objects a room can have in the picture table
 MAXSCR           =     256
 MAXCOS           =     64
 MAXSND           =     128
@@ -11675,7 +11676,34 @@ CheckSentence    lda   #SCR_SENT
 *=======================================================================
 TrovaOggetto     lda   RoomH
                  beq   :no
-                 ldy   #20
+                 lda   GeoFull              ; the room's objects are in the table:
+                 beq   :lento               ; a short scan instead of a header walk
+                 lda   GeoN
+                 sta   NumRoomObj
+                 asl   a
+                 sta   ObjTabLen
+                 ldx   #0
+:fs              lda   GeoId,x
+                 cmp   ObjFound
+                 beq   :ftrovato
+                 inx
+                 inx
+                 cpx   ObjTabLen
+                 bcc   :fs
+                 stx   ObjIdx
+                 sec
+                 rts
+:ftrovato        stx   ObjIdx
+                 txa
+                 clc
+                 adc   ObjTabLen
+                 adc   #28
+                 tay
+                 lda   [zpRaw],y
+                 sta   ObjCd
+                 clc
+                 rts
+:lento           ldy   #20
                  lda   [zpRaw],y
                  and   #$00FF
                  sta   NumRoomObj
@@ -12210,7 +12238,37 @@ RidisegnaRett    lda   Vars+VO_LIGHTS
                  asl   a
                  sta   AggIdx
 
-:lp              lda   AggIdx               ; LeggiObj takes the picture from
+:lp              lda   GeoOn
+                 beq   :nogeo
+                 ldx   AggIdx
+                 cpx   #GEOMAX*2
+                 bcs   :nogeo
+                 lda   GeoW,x
+                 bne   :hasgeo
+                 brl   :prossimo            ; no picture
+:hasgeo          lda   GeoX,x
+                 cmp   AggR
+                 bcc   :gx1
+                 brl   :prossimo
+:gx1             lda   GeoX,x
+                 clc
+                 adc   GeoW,x
+                 cmp   AggX
+                 beq   :gfar
+                 bcs   :gx2
+:gfar            brl   :prossimo
+:gx2             lda   GeoY,x
+                 cmp   AggB
+                 bcc   :gy1
+                 brl   :prossimo
+:gy1             lda   GeoY,x
+                 clc
+                 adc   GeoH,x
+                 cmp   AggY
+                 beq   :gfar2
+                 bcs   :nogeo
+:gfar2           brl   :prossimo
+:nogeo           lda   AggIdx               ; LeggiObj takes the picture from
                  sta   ObjIdx               ; ObjIdx: without this it redraws
                  lda   #28                  ; another object's picture
                  clc
@@ -13010,6 +13068,24 @@ SpegniStessoPosto
                  cmp   DrawObj              ; not itself
                  beq   :salta
                  sta   ScanObj
+                 lda   GeoOn                ; the table says at once if it is
+                 beq   :nogeo               ; not the same rectangle
+                 ldx   ScanIdx
+                 cpx   #GEOMAX*2
+                 bcs   :nogeo
+                 lda   GeoX,x
+                 cmp   RectX
+                 bne   :salta
+                 lda   GeoY,x
+                 cmp   RectY
+                 bne   :salta
+                 lda   GeoW,x
+                 cmp   RectW
+                 bne   :salta
+                 lda   GeoH,x
+                 cmp   RectH
+                 bne   :salta
+:nogeo           lda   ScanObj
                  sta   ObjNo
                  jsr   GetObjState
                  and   #8
@@ -15793,6 +15869,9 @@ UccidiLocali     ldx   #0
                  bne   :avanti
                  lda   #1                   ; then it must stop at once
                  sta   SlotUcciso
+                 lda   CutLiv               ; its endCutscene will never run:
+                 beq   :avanti              ; without this ESC would never quit again
+                 dec   CutLiv
 :avanti          inx
                  inx
                  cpx   #SLOTS*2
@@ -16020,10 +16099,85 @@ DecodeRoom       jsr   ConfineImmagini
                  sta   CopyLen
                  jsr   CopiaPixBg
 
+                 jsr   GeoFill
                  lda   #1                   ; what goes on top of it is put
                  sta   DaComporre           ; together separately
                  lda   #$FFFF
                  sta   BuioStato            ; and the lights are not known yet
+                 rts
+
+* GeoFill - where every picture of the room lies, worked out once. A walking
+* actor makes RidisegnaRett look at every object of the room for every
+* rectangle of every frame; with this table the ones that are far away cost
+* a compare instead of a lookup, a state read and a header decode.
+* GeoW = 0: no picture, never touches anything.
+GeoFill          stz   GeoOn
+                 stz   GeoFull
+                 ldy   #20
+                 lda   [zpRaw],y
+                 and   #$00FF
+                 sta   AggNum
+                 asl   a
+                 sta   AggLen
+                 ldx   #0
+:z               stz   GeoW,x
+                 inx
+                 inx
+                 cpx   #GEOMAX*2
+                 bcc   :z
+                 lda   RoomH
+                 beq   :fine
+                 lda   AggNum
+                 beq   :fine
+                 dec   a
+                 asl   a
+                 sta   AggIdx
+:lp              lda   AggIdx
+                 cmp   #GEOMAX*2
+                 bcs   :next                ; beyond the table: looked up the slow way
+                 sta   ObjIdx
+                 clc
+                 adc   AggLen
+                 adc   #28
+                 tay
+                 lda   [zpRaw],y
+                 sta   ObjCd
+                 ldx   AggIdx
+                 lda   #$FFFF
+                 sta   GeoId,x
+                 lda   ObjCd
+                 beq   :next
+                 clc
+                 adc   #4
+                 tay
+                 lda   [zpRaw],y
+                 ldx   AggIdx
+                 sta   GeoId,x
+                 jsr   LeggiObj
+                 bcs   :next
+                 ldx   AggIdx
+                 lda   DstX
+                 sta   GeoX,x
+                 lda   DstY
+                 sta   GeoY,x
+                 lda   BlkH
+                 sta   GeoH,x
+                 lda   BlkW
+                 sta   GeoW,x
+:next            lda   AggIdx
+                 sec
+                 sbc   #2
+                 sta   AggIdx
+                 bpl   :lp
+                 lda   #1
+                 sta   GeoOn
+                 lda   AggNum
+                 cmp   #GEOMAX+1
+                 bcs   :nof
+                 sta   GeoN
+                 sta   GeoFull
+:nof             rts
+:fine            stz   GeoOn
                  rts
 
 *=======================================================================
@@ -19022,6 +19176,14 @@ AggB             ds    2
 AggNum           ds    2
 AggLen           ds    2
 AggIdx           ds    2
+GeoOn            ds    2
+GeoFull          ds    2
+GeoN             ds    2
+GeoId            ds    GEOMAX*2
+GeoX             ds    GEOMAX*2
+GeoY             ds    GEOMAX*2
+GeoH             ds    GEOMAX*2
+GeoW             ds    GEOMAX*2
 DecFrame         ds    2
 LimbExtra        ds    2
 AnimArg          ds    2

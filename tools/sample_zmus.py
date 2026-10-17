@@ -117,15 +117,57 @@ def fire(path):
     return bytes(ev), loop
 
 
-def snore(path, ticks):
-    """A snore for `ticks` 1/60 s: one table, in both channels."""
+def breath_cycle(x, size, fo):
+    """One whole breath, cut in the silence between two breaths, as `size`
+    samples: the loop point falls where nothing is heard, so there is
+    nothing to cross-fade and nothing overlaps."""
+    hz = fo * DOC_DIV / 32.0
+    want = size / hz                              # seconds the table lasts
+    hop = SRC_HZ // 20
+    env = np.array([np.sqrt(np.mean(x[i:i + hop] ** 2))
+                    for i in range(0, len(x) - hop, hop)])
+    env /= env.max()
+    quiet = env < 0.05
+    mids = []
+    i = 0
+    while i < len(quiet):
+        if quiet[i]:
+            j = i
+            while j < len(quiet) and quiet[j]:
+                j += 1
+            if j - i >= 8:                        # half a second of silence
+                mids.append((i + j) / 2 * hop / SRC_HZ)
+            i = j
+        else:
+            i += 1
+    best = None
+    for a in mids:
+        for b in mids:
+            if b > a and abs((b - a) - want) < 0.35 * want:
+                d = abs((b - a) - want)
+                if best is None or d < best[0]:
+                    best = (d, a, b)
+    d, a, b = best
+    seg = x[int(a * SRC_HZ):int(b * SRC_HZ)]
+    return signal.resample(seg, size)
+
+
+def snore(path, ticks, step=8):
+    """A snore for `ticks` 1/60 s: one breath in a table, in both channels."""
     x = load(path)
-    size, code, page, hz = 8192, 5, 0xE0, 3000
-    pcm, fo = table(x, size, hz, 0.35)
+    size, code, page = 8192, 5, 0xE0
+    fo = 32
+    cyc = breath_cycle(x, size, fo)
+    cyc = cyc - cyc.mean()
+    cyc /= np.percentile(np.abs(cyc), 99.7) + 1e-9
+    out = np.clip(cyc, -1, 1) * 110
+    rng = np.random.default_rng(1)
+    out += rng.uniform(-0.5, 0.5, size) + rng.uniform(-0.5, 0.5, size)
+    pcm = bytes(np.clip(np.round(out) + 128, 1, 255).astype(np.uint8))
     ev = bytearray(upload_event(page, pcm))
     wp = page - 0x80                      # the note's page is counted from $8000
-    ev += note_event(0, wp, code, fo, step=3)
-    ev += note_event(1, wp, code, fo, step=3)
+    ev += note_event(0, wp, code, fo, step=step)
+    ev += note_event(1, wp, code, fo, step=step)
     left = ticks
     while left > 255:
         ev += struct.pack('<BBH', 255, 7, 0)
