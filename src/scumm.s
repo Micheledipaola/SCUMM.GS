@@ -3404,7 +3404,7 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     21510                ; 6 + 128 slots of 16 + 76 waves
+ZMHEAD           =     34822                ; 6 + 128 slots of 16 + up to 128 wave pages
 ZXBASE           =     12                   ; first oscillator of the extra voices
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
@@ -3427,7 +3427,7 @@ LoadZMus         stz   ZmOn
                  bcc   :aperto
                  rts                        ; this game has no ZMUS
 :aperto          PushLong #ZMHEAD
-                 PushWord #$C000
+                 PushWord #$C010            ; fixed, locked, not across a bank
                  jsr   GetBlock
                  bcc   :gotidx
                  jmp   :chiudi
@@ -3496,8 +3496,16 @@ ZmDocWaves       lda   zpMusI
                  lda   zpMusI+2
                  adc   #0
                  sta   zpDoc+2
-                 lda   #ZMPAGES
-                 sta   MusTmp
+* How many pages the file brings is a word in slot 0, which no sound uses:
+* 0 means the usual 76. A game with a recorded sample (Zak's fire) has more,
+* up to DOC RAM $FFFF.
+                 ldy   #6
+                 lda   [zpMusI],y
+                 beq   :usuale
+                 cmp   #129
+                 bcc   :npag
+:usuale          lda   #ZMPAGES
+:npag            sta   MusTmp
                  php
                  sei
                  sep   #$20

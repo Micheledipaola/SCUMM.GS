@@ -124,7 +124,14 @@ if [ -d "$ZAK" ]; then
     echo "    main titles from music/ZAKTHEME.MID"
     THEME="--theme=95=$ROOT/music/ZAKTHEME.MID"
   fi
-  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME | tail -1
+  # A recording of a fire (sound 80, the fire pit's crackle) in place of the
+  # PCjr noise, if there is one at music/FIRE.mp3: not in the repository.
+  FIRE=""
+  if [ -f "$ROOT/music/FIRE.mp3" ]; then
+    echo "    fire from music/FIRE.mp3"
+    FIRE="--fire=80=$ROOT/music/FIRE.mp3"
+  fi
+  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2
