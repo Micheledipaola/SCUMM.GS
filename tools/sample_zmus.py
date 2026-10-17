@@ -94,7 +94,7 @@ def upload_event(first_page, pages_data):
 
 def note_event(osc, page, code, fo, step=STEP, delta=0):
     return (struct.pack('<BBH', delta, 7 | 0x80 | (step << 3), osc | 0x100)
-            + struct.pack('<BBH', page, code << 3, fo))
+            + struct.pack('<BBH', page, (code << 3) | code, fo))   # resolution = size code: 1:1 pitch
 
 
 def halt_event(osc, delta=0):
