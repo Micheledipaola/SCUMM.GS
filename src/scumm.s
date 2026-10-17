@@ -3404,7 +3404,7 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     34822                ; 6 + 128 slots of 16 + up to 128 wave pages
+ZMHEAD           =     21510                ; 6 + 128 slots of 16 + 76 waves
 ZXBASE           =     12                   ; first oscillator of the extra voices
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
@@ -3427,7 +3427,7 @@ LoadZMus         stz   ZmOn
                  bcc   :aperto
                  rts                        ; this game has no ZMUS
 :aperto          PushLong #ZMHEAD
-                 PushWord #$C010            ; fixed, locked, not across a bank
+                 PushWord #$C000
                  jsr   GetBlock
                  bcc   :gotidx
                  jmp   :chiudi
@@ -3450,7 +3450,7 @@ LoadZMus         stz   ZmOn
                  cmp   #$5355               ; 'U','S'
                  bne   :no
                  PushLong #ZMBUF
-                 PushWord #$C000
+                 PushWord #$C010            ; not across a bank: samples are copied from it
                  jsr   GetBlock
                  bcs   :no
                  lda   BlockLo
@@ -3496,16 +3496,8 @@ ZmDocWaves       lda   zpMusI
                  lda   zpMusI+2
                  adc   #0
                  sta   zpDoc+2
-* How many pages the file brings is a word in slot 0, which no sound uses:
-* 0 means the usual 76. A game with a recorded sample (Zak's fire) has more,
-* up to DOC RAM $FFFF.
-                 ldy   #6
-                 lda   [zpMusI],y
-                 beq   :usuale
-                 cmp   #129
-                 bcc   :npag
-:usuale          lda   #ZMPAGES
-:npag            sta   MusTmp
+                 lda   #ZMPAGES
+                 sta   MusTmp
                  php
                  sei
                  sep   #$20
@@ -4164,6 +4156,10 @@ ZmExt            lda   ZmFo
                  lda   ZmFo
                  xba
                  and   #$00FF
+                 cmp   #2
+                 bne   :nonup
+                 jmp   ZxUpload
+:nonup           cmp   #0
                  bne   :nota
                  lda   ZmStepN
                  cmp   #15
@@ -4267,6 +4263,75 @@ ZmExt            lda   ZmFo
                  pla
                  jsr   DocWr
                  plp
+                 rts
+
+* ZxUpload - a recorded sample comes with the sound that plays it, and goes
+* into DOC RAM when that sound starts. The event is followed by one word
+* (low byte: first page, the high byte of the DOC address; high byte: how
+* many pages) and then that many 256-byte pages. Two sounds can share the
+* same region of DOC RAM, and main memory keeps nothing of it afterwards.
+ZxUpload         ldy   ZmPtr
+                 lda   [zpMus],y
+                 sta   ZxFr
+                 lda   ZmPtr
+                 clc
+                 adc   #2
+                 sta   ZmPtr                ; now at the data
+                 clc
+                 adc   zpMus
+                 sta   zpDoc
+                 lda   zpMus+2
+                 adc   #0
+                 sta   zpDoc+2
+                 lda   ZxFr
+                 xba
+                 and   #$00FF
+                 sta   MusTmp               ; the page count
+                 xba                        ; ... times 256
+                 clc
+                 adc   ZmPtr
+                 sta   ZmPtr                ; the next event follows the data
+                 lda   ZxFr
+                 and   #$00FF
+                 xba
+                 sta   ZxFr                 ; the DOC address of the first page
+                 php
+                 sei
+                 sep   #$20
+                 mx    %10
+:w               lda   >$E1C03C
+                 bmi   :w
+                 lda   #$4F
+                 sta   >$E1C03C
+:w2              lda   >$E1C03C
+                 bmi   :w2
+                 rep   #$20
+                 mx    %00
+                 lda   ZxFr
+                 sta   >$E1C03E
+                 sep   #$30
+                 mx    %11
+:w3              lda   >$E1C03C
+                 bmi   :w3
+                 lda   #$6F
+                 sta   >$E1C03C
+                 ldx   MusTmp
+                 ldy   #$00
+:lp              lda   >$E1C03C
+                 bmi   :lp
+                 lda   [zpDoc],y
+                 sta   >$E1C03D
+                 iny
+                 bne   :lp
+                 inc   zpDoc+1
+                 dex
+                 bne   :lp
+:w4              lda   >$E1C03C
+                 bmi   :w4
+                 lda   #$0F
+                 sta   >$E1C03C
+                 plp
+                 mx    %00
                  rts
 
 * ZxHalt - oscillator ZxN stops. ZxHaltReg: only the register.
@@ -8704,7 +8769,16 @@ LockSeInvis      stz   BoxLockOk
                  sta   BoxLockOk
 :no              rts
 
-AvviaCamminoQui  lda   IsZak
+* Room 0 is no room: there is no walk-box table to search, and a script that
+* is still walking somebody while the game is between rooms (F5 skipping
+* the intro: the boss scene goes on a moment after loadRoom(0)) would spin
+* in the box search for ever. Nothing to walk on, so nobody walks.
+AvviaCamminoQui  lda   CurRoom
+                 bne   :stanza
+                 ldx   ActIdx
+                 stz   ActMoving,x
+                 rts
+:stanza          lda   IsZak
                  bne   :zak
                  lda   ActArg
                  sta   BoxQx
@@ -15709,6 +15783,22 @@ HoldSeLogo       lda   IsZak
 *=======================================================================
 * ChangeRoom - A = room number
 *=======================================================================
+* UccidiLocali - the scripts that belong to a room die with it
+UccidiLocali     ldx   #0
+:pulisci         lda   SlotWhere,x
+                 beq   :avanti
+                 lda   #MORTO
+                 sta   SlotStat,x
+                 cpx   CurSlot              ; was it the one running?
+                 bne   :avanti
+                 lda   #1                   ; then it must stop at once
+                 sta   SlotUcciso
+:avanti          inx
+                 inx
+                 cpx   #SLOTS*2
+                 bcc   :pulisci
+                 rts
+
 ChangeRoom       pha                        ; new room
                  lda   CurRoom
                  beq   :noex                ; first room: nothing to leave
@@ -15729,7 +15819,8 @@ ChangeRoom       pha                        ; new room
                  pla
                  ora   #0
                  bne   :c_e
-                 brl   :vuota
+                 jsr   UccidiLocali         ; room 0: no file, but the old room's
+                 brl   :vuota               ; scripts must not go on without it
 :c_e             anop
 
 * the scripts that were running inside the old room's file have to go:

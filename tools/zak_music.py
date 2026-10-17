@@ -534,18 +534,14 @@ def buzz_wave(harmonics=12):
                  for x in vals)
 
 
-SAMPLE_PAGES = 128                # a block with a sample reaches DOC RAM $FFFF
-
-
-def wave_block(sample=None):
+def wave_block():
     """76 pages for DOC RAM $8000: square (up to 9 harmonics), white noise,
     periodic noise, hat, snare, kick, the kazoo's reed, then squares with
     3 and 2 harmonics a sine for the highest notes and a triangle (the NES scores)."""
     return (square_wave(5) + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
             + drum_wave(1) + drum_wave(2) + drum_wave(3) + buzz_wave()
             + square_wave(3) + square_wave(2) + sine_wave() + triangle_wave()
-            + midi_zmus.timbre_waves()
-            + (b'' if sample is None else bytes(4 * 256) + sample))
+            + midi_zmus.timbre_waves())
 
 
 def drum_events(ev):
@@ -630,7 +626,7 @@ def midi_theme(path, ev):
 
 
 def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
-          fire=None):
+          samples=None):
     ix = Index(datadir)
     nsnd = len(ix.sounds)
     if nsnd > NSLOTS:
@@ -638,12 +634,7 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
     cache = {}
     table = []
     body = bytearray()
-    sample = None
-    if fire:
-        import fire_sample
-        fpages, fev, floop = fire_sample.build(fire[1])
-        sample = fpages
-    waves = wave_block(sample)
+    waves = wave_block()
     hdr = 6 + 16 * NSLOTS + len(waves)
     stats = []
     for n in range(nsnd):
@@ -661,8 +652,17 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
         if tweak:
             ev, lp = tweak_events(n, ev, lp)
         ev = drum_events(ev)
-        if fire and n == fire[0]:
-            pk, loff, lp = fev, floop, 0
+        if samples and n in samples:
+            # a recorded sample in place of the PCjr sound: the same slot
+            # (priority, restart), its own events, and the sample's pages
+            import sample_zmus
+            kind, path = samples[n]
+            if kind == 'fire':
+                pk, loff = sample_zmus.fire(path)
+                lp = 0
+            else:
+                pk, loff = sample_zmus.snore(path, ev[-1][0])
+                lp = None
             ev = [(0, 5, None)]
         elif themes and n in themes:
             pk, loff, ev = midi_theme(themes[n], ev)
@@ -679,11 +679,8 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
     with open(out, 'wb') as f:
         f.write(b'ZMUS' + struct.pack('<H', nsnd))
         table += [(0, 0, 0, 0, 0xFFFF, 0)] * (NSLOTS - len(table))
-        for i, (off, ln, pr, rs, lt, lo) in enumerate(table):
-            rec = struct.pack('<IIBBHI', off, ln, pr, rs, lt, lo)
-            if i == 0 and sample is not None:   # slot 0 is no sound: it says how
-                rec = struct.pack('<H', len(waves) // 256) + rec[2:]   # many pages
-            f.write(rec)
+        for off, ln, pr, rs, lt, lo in table:
+            f.write(struct.pack('<IIBBHI', off, ln, pr, rs, lt, lo))
         f.write(waves)
         f.write(body)
     if verbose:
@@ -758,10 +755,11 @@ if __name__ == '__main__':
             if x.startswith('--theme='):
                 n, path = x[8:].split('=', 1)
                 themes[int(n)] = path
-        fire = None
+        samples = {}
         for x in a:
-            if x.startswith('--fire='):
-                n, path = x[7:].split('=', 1)
-                fire = (int(n), path)
+            for kind in ('fire', 'snore'):
+                if x.startswith('--%s=' % kind):
+                    n, path = x[len(kind) + 3:].split('=', 1)
+                    samples[int(n)] = (kind, path)
         build(a[0], a[1], only=only, tweak='--plain' not in a,
-              themes=themes or None, fire=fire)
+              themes=themes or None, samples=samples or None)

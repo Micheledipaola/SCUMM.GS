@@ -131,6 +131,10 @@ if [ -d "$ZAK" ]; then
     echo "    fire from music/FIRE.mp3"
     FIRE="--fire=80=$ROOT/music/FIRE.mp3"
   fi
+  if [ -f "$ROOT/music/SNORE.mp3" ]; then
+    echo "    snore from music/SNORE.mp3"
+    FIRE="$FIRE --snore=81=$ROOT/music/SNORE.mp3"
+  fi
   python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
