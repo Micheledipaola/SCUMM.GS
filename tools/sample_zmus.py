@@ -123,8 +123,9 @@ def snore(path, ticks):
     size, code, page, hz = 8192, 5, 0xE0, 3000
     pcm, fo = table(x, size, hz, 0.35)
     ev = bytearray(upload_event(page, pcm))
-    ev += note_event(0, page, code, fo, step=3)
-    ev += note_event(1, page, code, fo, step=3)
+    wp = page - 0x80                      # the note's page is counted from $8000
+    ev += note_event(0, wp, code, fo, step=3)
+    ev += note_event(1, wp, code, fo, step=3)
     left = ticks
     while left > 255:
         ev += struct.pack('<BBH', 255, 7, 0)
