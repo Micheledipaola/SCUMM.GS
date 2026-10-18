@@ -31,7 +31,7 @@ DOC_DIV = 1645
 #  where in the recording, as a fraction)
 TABLES = [(8192, 5, 96, 7000, 0.22),
           (4096, 4, 80, 6200, 0.61)]
-STEP = 4                                 # volume step of both oscillators
+STEP = 1                                 # volume step of both oscillators
 SRC_HZ = 24000
 
 

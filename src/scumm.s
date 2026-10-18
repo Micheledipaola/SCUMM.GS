@@ -453,8 +453,6 @@ MainLoop         jsr   Orologio
                  jsr   SuonoTick
                  jsr   MsgTick
                  jsr   TickMusFinta
-                 jsr   RunScripts
-                 jsr   CheckSentence
 * A game frame is not a loop iteration. Between one frame and the next,
 * V2 waits the number of ticks the game keeps in variable 25
 * (VAR_TIMER_NEXT): usually four, that is fifteen frames per second.
@@ -479,7 +477,9 @@ MainLoop         jsr   Orologio
                  bcc   :avanzook            ; long
                  lda   #0
 :avanzook        sta   TickAcc
-                 jsr   MoveCamera
+                 jsr   RunScripts           ; scripts too run once per game frame, as
+                 jsr   CheckSentence        ; in V2: a flame that redrew on every pass
+                 jsr   MoveCamera           ; cost a whole decode each time
                  jsr   AnimActors
                  jsr   ActorSounds
                  jsr   MoveActors
@@ -13019,6 +13019,7 @@ hDrawObject      jsr   VOW1
                  sta   [zpRaw],y
                  rep   #$20
                  mx    %00
+                 jsr   GeoSet1              ; the table must follow the object
 :stesso          jsr   LeggiObj
                  bcs   :fine
                  lda   DstX
@@ -16111,6 +16112,27 @@ DecodeRoom       jsr   ConfineImmagini
 * rectangle of every frame; with this table the ones that are far away cost
 * a compare instead of a lookup, a state read and a header decode.
 * GeoW = 0: no picture, never touches anything.
+* GeoSet1 - the object at ObjIdx has moved: its entry again
+GeoSet1          lda   GeoOn
+                 beq   :r
+                 lda   ObjIdx
+                 cmp   #GEOMAX*2
+                 bcs   :r
+                 jsr   LeggiObj
+                 ldx   ObjIdx
+                 bcc   GeoPut
+                 stz   GeoW,x
+:r               rts
+GeoPut           lda   DstX
+                 sta   GeoX,x
+                 lda   DstY
+                 sta   GeoY,x
+                 lda   BlkH
+                 sta   GeoH,x
+                 lda   BlkW
+                 sta   GeoW,x
+                 rts
+
 GeoFill          stz   GeoOn
                  stz   GeoFull
                  ldy   #20
@@ -16156,14 +16178,7 @@ GeoFill          stz   GeoOn
                  jsr   LeggiObj
                  bcs   :next
                  ldx   AggIdx
-                 lda   DstX
-                 sta   GeoX,x
-                 lda   DstY
-                 sta   GeoY,x
-                 lda   BlkH
-                 sta   GeoH,x
-                 lda   BlkW
-                 sta   GeoW,x
+                 jsr   GeoPut
 :next            lda   AggIdx
                  sec
                  sbc   #2
@@ -17002,6 +17017,32 @@ DecodeRLE        lda   zpRaw
 :pixel           lda   ColX
                  and   #1
                  sta   Dispari
+                 lda   ColFuori             ; a column that is not being redone:
+                 beq   :pixlp               ; step over its runs, no pixel by pixel
+                 lda   NoFast
+                 bne   :pixlp
+:sk              lda   Riga
+                 cmp   BlkH
+                 bcs   :skfine
+                 lda   RunLen
+                 bne   :sk2
+                 jsr   NextRun
+:sk2             lda   BlkH
+                 sec
+                 sbc   Riga
+                 cmp   RunLen
+                 bcc   :sk3
+                 lda   RunLen
+:sk3             sta   FatteOra
+                 clc
+                 adc   Riga
+                 sta   Riga
+                 lda   RunLen
+                 sec
+                 sbc   FatteOra
+                 sta   RunLen
+                 bra   :sk
+:skfine          brl   :finecol
 :pixlp           lda   RunLen
                  bne   :dentro
                  jsr   NextRun
@@ -19177,6 +19218,7 @@ AggNum           ds    2
 AggLen           ds    2
 AggIdx           ds    2
 GeoOn            ds    2
+NoFast           ds    2      ; test switch: 1 = the fast paths are off
 GeoFull          ds    2
 GeoN             ds    2
 GeoId            ds    GEOMAX*2
@@ -19434,7 +19476,6 @@ CelPx            ds    2
 CelRun           ds    2
 CelColor         ds    2
 CelSkip          ds    2      ; 1 = this run is the file's colour 0
-CelBuf           ds    128    ; one column of that cel, file colours
 
 * PaintCelDue: two columns of the cel as lists of runs, the second one
 * RUNUNO bytes along. A column is at most 100 rows, so it can hold at

@@ -135,7 +135,8 @@ if [ -d "$ZAK" ]; then
     echo "    snore from music/SNORE.mp3"
     FIRE="$FIRE --snore=81=$ROOT/music/SNORE.mp3"
   fi
-  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE | tail -1
+  # silenced: the door opening/closing (10, 11) and the squirrel (93) sounded bad
+  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE --mute=10,11,93 | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2

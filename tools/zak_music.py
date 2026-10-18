@@ -657,7 +657,11 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             # (priority, restart), its own events, and the sample's pages
             import sample_zmus
             kind, path = samples[n]
-            if kind == 'fire':
+            if kind == 'mute':               # a PCjr effect that did not survive the DOC
+                import struct
+                pk, loff = struct.pack('<BBH', 2, 5, 0), 0
+                lp = None
+            elif kind == 'fire':
                 pk, loff = sample_zmus.fire(path)
                 lp = 0
             else:
@@ -761,5 +765,9 @@ if __name__ == '__main__':
                 if x.startswith('--%s=' % kind):
                     n, path = x[len(kind) + 3:].split('=', 1)
                     samples[int(n)] = (kind, path)
+        for x in a:
+            if x.startswith('--mute='):
+                for n in x[7:].split(','):
+                    samples[int(n)] = ('mute', '')
         build(a[0], a[1], only=only, tweak='--plain' not in a,
               themes=themes or None, samples=samples or None)
