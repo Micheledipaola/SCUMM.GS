@@ -31,7 +31,8 @@ DOC_DIV = 1645
 #  where in the recording, as a fraction)
 TABLES = [(8192, 5, 96, 7000, 0.22),
           (4096, 4, 80, 6200, 0.61)]
-STEP = 1                                 # volume step of both oscillators
+BIG_STEP = 0                             # the fire when it has grown
+STEP = 3                                 # volume step of both oscillators
 SRC_HZ = 24000
 
 
@@ -111,6 +112,10 @@ def fire(path):
         pages[(page - 80) * 256:(page - 80) * 256 + size] = pcm
         notes += note_event(i, page, code, fo)
     ev = bytearray(upload_event(0xD0, bytes(pages))) + notes
+    # the nest burns quietly; when the fire grows, six seconds later, it swells
+    ev += struct.pack('<BBH', 255, 7, 0) + struct.pack('<BBH', 105, 7, 0)
+    for osc in (0, 1):
+        ev += struct.pack('<BBH', 0, 7 | 0x80 | (BIG_STEP << 3), osc)
     loop = len(ev)
     ev += struct.pack('<BBH', 255, 7, 0)                  # a pause, over and over
     ev += struct.pack('<BBH', 255, 5, 0)                  # (the end loops back to it)
@@ -153,6 +158,7 @@ def breath_cycle(x, size, fo):
 
 
 def snore(path, ticks, step=8):
+    ticks = min(ticks, 330)               # one breath and a bit: the title waited 12 s
     """A snore for `ticks` 1/60 s: one breath in a table, in both channels."""
     x = load(path)
     size, code, page = 8192, 5, 0xE0

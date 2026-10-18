@@ -34,12 +34,60 @@ SWITCHES = {'GeoOn': 0, 'GeoFull': 0, 'NoFast': 1}
 GUARDED = ['RidisegnaRett', 'SpegniStessoPosto', 'TrovaOggetto', 'DecodeRLE']
 IGNORE = {'GeoOn', 'GeoFull', 'NoFast'}
 # loop temporaries: they hold whatever the last pass left in them
-SCRATCH = set('PadreCd ObjNo DstX DstY BlkW BlkH ObjIdx ObjCd ObjImgOff SrcOff AggIdx ClipOn ObjFound ObjTabLen NumRoomObj ScanIdx ScanObj TmpW TmpW2 DitHi DitLo Riga RigaX ColX ColByte PixOff RunLen RunByte ColLo ColHi Dither Dispari FatteOra FineTratto ColFuori RigaXF ClipX1 ClipX2 ClipY1 ClipY2 PadreLen SrcIdx'.split())
+SCRATCH = set('PadreNo PadreCd ObjNo DstX DstY BlkW BlkH ObjIdx ObjCd ObjImgOff SrcOff AggIdx ClipOn ObjFound ObjTabLen NumRoomObj ScanIdx ScanObj TmpW TmpW2 Riga RigaX ColX ColByte PixOff RunLen RunByte ColLo ColHi Dither Dispari FatteOra FineTratto ColFuori RigaXF ClipX1 ClipX2 ClipY1 ClipY2 PadreLen SrcIdx'.split())
+
+
+def visita(p, S, mem, cpu, rooms, loops):
+    """Scenario: start from the saved game, then go into each room and let the
+    player character walk about, with every guarded routine being checked."""
+    RIT = 0xFFF0
+    def step():
+        pc = (cpu.pbr << 16) | cpu.pc
+        if pc == 0xE10000:
+            k = cpu.x; r = cpu.pop16(); bk = cpu.pop8(); p.mondo.tool(k)
+            cpu.pbr, cpu.pc = bk, (r + 1) & 0xFFFF; return
+        if pc == 0xE100A8:
+            r = cpu.pop16(); bk = cpu.pop8(); i = (bk << 16) | ((r + 1) & 0xFFFF)
+            p.mondo.gsos_call(mem.w(i), mem.l(i + 2)); cpu.pbr, cpu.pc = bk, (r + 7) & 0xFFFF; return
+        cpu.passo()
+    def chiama(nome, a=None):
+        ad = S[nome]; cpu.pbr, cpu.pc = ad >> 16, ad & 0xFFFF; cpu.e = False; cpu.p &= ~0x30
+        if a is not None: cpu.a = a
+        cpu.push16((RIT - 1) & 0xFFFF)
+        while cpu.pc != RIT: step()
+    ML = S['MainLoop']
+    p.corri(passi=12_000_000)
+    while ((cpu.pbr << 16) | cpu.pc) != ML: step()
+    sS, sD, sB = cpu.s, cpu.d, cpu.dbr
+    def torna():
+        cpu.pbr, cpu.pc = ML >> 16, ML & 0xFFFF; cpu.s, cpu.d, cpu.dbr = sS, sD, sB
+        cpu.e = False; cpu.p &= ~0x30
+    def giri(k):
+        n = 0
+        while n < k:
+            if ((cpu.pbr << 16) | cpu.pc) == ML: n += 1
+            step()
+    cpu.a = 108; chiama('StartScript'); torna(); giri(40)
+    mem.setw(S['PosI'], 0); mem.setw(S['CurSlot'], 0); mem.setw(S['SlotNum'], 7)
+    mem.setw(S['SlotStat'], 1); mem.setw(S['SlotWhere'], 0)
+    chiama('CaricaPos'); torna(); mem.setw(S['SlotStat'], 0); giri(30)
+    ego = mem.w(S['Vars'] + 2 * 1) if False else p.var('Vars', 0)
+    for r in rooms:
+        cpu.a = r; chiama('ChangeRoom'); torna(); giri(30)
+        x = p.var('ActX', ego)
+        for dx in (60, -50, 80):
+            mem.setw(S['ActDstX'] + 2 * ego, max(10, x + dx))
+            mem.setw(S['ActDstY'] + 2 * ego, p.var('ActY', ego))
+            mem.setw(S['ActMoving'] + 2 * ego, 1)
+            giri(loops)
+        print('room', r, 'visited', flush=True)
 
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     opt = dict(a[2:].split('=') for a in sys.argv[1:] if a.startswith('--') and '=' in a)
+    if 'save' in opt:                        # a folder holding SAVE0, the game to start from
+        os.environ['SCUMM_SALVA'] = opt['save']
     from prova import Partita
     p = Partita(dati=args[0], omf=os.path.join(ROOT, 'src', 'SCUMM'),
                 listato=os.path.join(ROOT, 'src', 'SCUMM_Output.txt'))
@@ -127,7 +175,11 @@ def main():
         orig_passo()
 
     cpu.passo = passo_con_controllo
-    p.corri(passi=to)
+    if 'rooms' in opt:
+        visita(p, S, mem, cpu, [int(x) for x in opt['rooms'].split(',')],
+               int(opt.get('loops', 60)))
+    else:
+        p.corri(passi=to)
     cpu.passo = orig_passo
     print('entries seen:', seen, ' differences:', len(bad))
     sys.exit(1 if bad else 0)

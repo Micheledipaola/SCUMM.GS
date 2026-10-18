@@ -453,6 +453,8 @@ MainLoop         jsr   Orologio
                  jsr   SuonoTick
                  jsr   MsgTick
                  jsr   TickMusFinta
+                 jsr   RunScripts
+                 jsr   CheckSentence
 * A game frame is not a loop iteration. Between one frame and the next,
 * V2 waits the number of ticks the game keeps in variable 25
 * (VAR_TIMER_NEXT): usually four, that is fifteen frames per second.
@@ -477,9 +479,7 @@ MainLoop         jsr   Orologio
                  bcc   :avanzook            ; long
                  lda   #0
 :avanzook        sta   TickAcc
-                 jsr   RunScripts           ; scripts too run once per game frame, as
-                 jsr   CheckSentence        ; in V2: a flame that redrew on every pass
-                 jsr   MoveCamera           ; cost a whole decode each time
+                 jsr   MoveCamera
                  jsr   AnimActors
                  jsr   ActorSounds
                  jsr   MoveActors
@@ -17034,6 +17034,29 @@ DecodeRLE        lda   zpRaw
                  bcc   :sk3
                  lda   RunLen
 :sk3             sta   FatteOra
+                 lda   Dither               ; the dither tables carry over from
+                 bne   :sk4                 ; column to column: a run with its own
+                 lda   Riga                 ; colour has to leave it in them
+                 asl   a
+                 tax
+                 lda   Riga
+                 clc
+                 adc   FatteOra
+                 asl   a
+                 sta   FineTratto
+                 sep   #$20
+                 mx    %10
+:skf             lda   ColLo
+                 sta   DitLo,x
+                 lda   ColHi
+                 sta   DitHi,x
+                 inx
+                 inx
+                 cpx   FineTratto
+                 bcc   :skf
+                 rep   #$20
+                 mx    %00
+:sk4             lda   FatteOra
                  clc
                  adc   Riga
                  sta   Riga
