@@ -480,7 +480,7 @@ def simulate(blob, tail=45, cap=60 * 120):
 # ---------------------------------------------------------------------------
 UPLOAD_PAGE = 0xD0                       # DOC RAM $D000: pulses and triangle
 KLIST = [1, 2, 3, 5, 8, 13, 24]          # harmonics, fewer for higher notes
-ALIAS_HZ = 11500.0                       # harmonics above this would alias
+ALIAS_HZ = 6000.0                        # harmonics above this would alias
 GAIN = 0.7                               # all NES channels, against the DOC
 CH_GAIN = [1.0, 1.0, 1.25, 0.61]         # pulse, pulse, triangle, noise: the mixer's weights
 VOLTAB = [150, 122, 100, 82, 67, 55, 45, 37, 30, 25, 20, 16, 13, 11, 8]
@@ -561,7 +561,7 @@ def ev(osc, sub, step, extra=b''):
 
 
 def note_bytes(page, code, fo):
-    return struct.pack('<BBH', page, (code << 3) | code, fo)
+    return struct.pack("<BBH", page, code << 3, fo)   # size code in bits 3-5, resolution 0: one table sample = fo/512
 
 
 def vol_bytes(osc, v):
