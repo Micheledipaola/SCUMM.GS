@@ -4145,6 +4145,8 @@ ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
 * voice 7 with bit 7 set addresses oscillator n (low byte of the word):
 *   high byte 0   the volume step in the control byte (15 = halt it)
 *   high byte 1   a note: four more bytes follow, page, size code, frequency
+*   high byte 3   the same, but the oscillator keeps running: its phase stays
+*                  (a bend, a change of wave) - the NES scores
 ZmExt            lda   ZmFo
                  and   #$00FF
                  sta   ZxN
@@ -4160,7 +4162,12 @@ ZmExt            lda   ZmFo
                  cmp   #2
                  bne   :nonup
                  jmp   ZxUpload
-:nonup           cmp   #0
+:nonup           ldx   #0                   ; 3: a note that keeps its phase
+                 cmp   #3
+                 bne   :nk
+                 ldx   #1
+:nk              stx   ZxKeep
+                 cmp   #0
                  bne   :nota
                  lda   ZmStepN
                  cmp   #15
@@ -4202,7 +4209,10 @@ ZmExt            lda   ZmFo
                  sta   ZxRun,x
                  php
                  sei
+                 lda   ZxKeep
+                 bne   :keep
                  jsr   ZxHaltReg            ; it starts from the top
+:keep
                  lda   ZxFr
                  and   #$00FF
                  pha
@@ -4374,6 +4384,7 @@ ZxVolOf          asl   a
                  rts
 
 ZxN              ds    2
+ZxKeep           ds    2
 ZxFr             ds    2
 ZxPgSz           ds    2
 ZxRun            ds    32     ; per extra voice: it is going
@@ -5004,16 +5015,6 @@ PosaSuScena      lda   #1
 * actorOps Color: costume colour index -> the colour that is drawn.
 * V2 (both games) starts from identity 0..15, then Color(index, colour)
 * writes ActPal[index]=colour. DrawPal is that table plus the two
-* ClassicCostumeRenderer rules: index 12 is skin ($0C), and the
-* costume's single colour byte is replaced with palette[0].
-RemapColore      lda   CelColor
-                 and   #$000F
-                 tax
-                 lda   DrawPal,x
-                 and   #$00FF
-                 sta   CelColor
-                 rts
-
 ResetPalUno      lda   ActIdx               ; identity 0..15 for one actor
                  asl   a
                  asl   a
@@ -12023,18 +12024,6 @@ LeggiObj         lda   #28                  ; the first table holds the
 :esci            sec
                  rts
 
-* CalcA * CalcB -> A (8-bit factors, product fits in 16 bits for objects)
-Mul8             lda   CalcA
-                 sta   TmpW
-                 lda   #0
-                 ldx   CalcB
-                 beq   :z
-:m               clc
-                 adc   TmpW
-                 dex
-                 bne   :m
-:z               rts
-
 *=======================================================================
 * PuliscoRett - put the clean background back where the object is
 *=======================================================================
@@ -13526,10 +13515,6 @@ hUnoB            jsr   VOB1
                  stz   Esito
                  rts
 
-hUnoW            jsr   VOW1
-                 stz   Esito
-                 rts
-
 hDueB            jsr   VOB1
                  jsr   VOB2
                  stz   Esito
@@ -13553,16 +13538,6 @@ hSetElev         jsr   VOB1
 :pos             sta   ActElev,x
                  jsr   SegnaAttore
 :fine            stz   Esito
-                 rts
-
-hDueBW           jsr   VOB1
-                 jsr   VOW2
-                 stz   Esito
-                 rts
-
-hDueWB           jsr   VOW1
-                 jsr   VOB2
-                 stz   Esito
                  rts
 
 *=======================================================================
@@ -13817,27 +13792,6 @@ hResB            jsr   FetchB
                  jsr   ResolveVar
                  stx   DestVar
                  jsr   VOB1
-                 lda   #0
-                 ldx   DestVar
-                 sta   Vars,x
-                 stz   Esito
-                 rts
-
-hResW            jsr   FetchB
-                 jsr   ResolveVar
-                 stx   DestVar
-                 jsr   VOW1
-                 lda   #0
-                 ldx   DestVar
-                 sta   Vars,x
-                 stz   Esito
-                 rts
-
-hTwoB            jsr   FetchB
-                 jsr   ResolveVar
-                 stx   DestVar
-                 jsr   VOB1
-                 jsr   VOB2
                  lda   #0
                  ldx   DestVar
                  sta   Vars,x
@@ -15768,19 +15722,6 @@ MostraCarico     lda   #15
                  rts
 
 * snd / sfx / te (LoadOneTool+StartUp) / se (SFXI) / n (plays)
-MostraAudio      jsr   CompilaAudio
-                 lda   TxtY
-                 clc
-                 adc   #10
-                 sta   TxtY
-                 lda   #15
-                 jsr   SetTextColor
-                 lda   #MsgAudio
-                 sta   zpStr
-                 lda   #^MsgAudio
-                 sta   zpStr+2
-                 jmp   DrawStrCenter
-
 CompilaAudio     lda   SndOn
                  and   #$000F
                  ora   #'0'
