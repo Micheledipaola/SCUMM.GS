@@ -409,6 +409,8 @@ class Driver:
             for i, c in enumerate(s.apu.ch):
                 lv[i].append(c.level())
                 fr[i].append(c.freq)
+        s.quarters = [[(lv[i][k], fr[i][k], getattr(s.apu.ch[i], 'duty', 0))
+                       for i in range(4)] for k in range(4)]
         out = []
         for i, c in enumerate(s.apu.ch):
             lvl = sum(lv[i]) / 4.0
@@ -459,6 +461,8 @@ def simulate(blob, tail=45, cap=60 * 120):
                     break
         d.channels()
         st = d.apu_frame()
+        for i in range(4):
+            st[i]['q'] = [d.quarters[k][i] for k in range(4)]
         frames.append(st)
         if ended is not None:
             # the score is over: let the tails ring out, then stop
@@ -478,10 +482,10 @@ UPLOAD_PAGE = 0xD0                       # DOC RAM $D000: pulses and triangle
 KLIST = [1, 2, 3, 5, 8, 13, 24]          # harmonics, fewer for higher notes
 ALIAS_HZ = 11500.0                       # harmonics above this would alias
 GAIN = 0.7                               # all NES channels, against the DOC
+CH_GAIN = [1.0, 1.0, 1.25, 0.61]         # pulse, pulse, triangle, noise: the mixer's weights
 VOLTAB = [150, 122, 100, 82, 67, 55, 45, 37, 30, 25, 20, 16, 13, 11, 8]
 TRI_DUTY = [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,
             7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6, -7, -8]
-NOISE_PAGE = 1                           # the white noise of the wave block
 DUTIES = [0.125, 0.25, 0.5]
 
 
@@ -498,15 +502,39 @@ def pulse_page(duty, k):
 
 
 def tri_page():
-    return bytes(128 + TRI_DUTY[i // 8] * 8 for i in range(256))
+    """A smooth triangle (the chip's 32 steps are finer than the DOC's
+    stepping through the page can show)."""
+    out = bytearray()
+    for i in range(256):
+        x = i / 256.0
+        v = 4 * x - 1 if x < 0.5 else 3 - 4 * x
+        out.append(128 + int(round(64 * v)))
+    return bytes(out)
+
+
+NOISE_SAMPLES = 4096                     # one sample per LFSR clock
+NOISE_CODE = 4                           # 256 << 4
+
+
+def noise_pages():
+    """The long-mode noise of the chip (15 bits, taps 0 and 1) as it comes
+    out: two levels, nothing softened."""
+    lfsr = 0x4080
+    out = bytearray()
+    for _ in range(NOISE_SAMPLES):
+        out.append(128 + (72 if not (lfsr & 1) else -72))
+        fb = (lfsr ^ (lfsr >> 1)) & 1
+        lfsr = (lfsr >> 1) | (fb << 14)
+    return bytes(out)
 
 
 def sound_pages():
     pages = b''.join(pulse_page(d, k) for d in DUTIES for k in KLIST)
-    return pages + tri_page()
+    return pages + tri_page() + noise_pages()
 
 
 TRI_INDEX = len(DUTIES) * len(KLIST)
+NOISE_INDEX = TRI_INDEX + 1
 
 
 def wave_of(duty, hz):
@@ -536,22 +564,30 @@ def note_bytes(page, code, fo):
     return struct.pack('<BBH', page, (code << 3) | code, fo)
 
 
+def vol_bytes(osc, v):
+    """Event 4: the DOC volume to the byte, split over the control byte
+    (high nibble) and the oscillator word (low nibble)."""
+    return struct.pack('<BBH', 0, 7 | 0x80 | ((v >> 4) << 3),
+                       osc | ((v & 15) << 4) | (4 << 8))
+
+
 def channel_events(frames):
     """Frame by frame, what each DOC oscillator is told: (tick, bytes)."""
     out = []
-    st = [None] * 4                       # per channel: (wave, fo, step) while playing
+    st = [None] * 4                       # per channel: [wave, fo, volume] while playing
     for t, fr in enumerate(frames):
         for x in range(4):
             c = fr[x]
-            lvl = int(round(c['level']))
+            lvl = c['level']
             if x == 2:
-                lvl = 15 if c['level'] >= 7.5 else 0
-            if lvl <= 0:
+                lvl = 15.0 if lvl >= 7.5 else 0.0
+            vol = int(round(150.0 * GAIN * CH_GAIN[x] * lvl / 15.0))
+            if vol <= 0:
                 if st[x] is not None:
                     out.append((t, ev(x, 0, 15)))
                     st[x] = None
                 continue
-            step = step_of(lvl, GAIN if x != 2 else GAIN * 1.0)
+            vol = min(255, vol)
             if x < 2:
                 hz = NES_CLOCK / (16.0 * (c['freq'] + 1))
                 page, code = wave_of(c['duty'], hz), 0
@@ -562,19 +598,21 @@ def channel_events(frames):
                 fo = doc_fo(256 * hz)
             else:
                 rate = NES_CLOCK / NOISE_PERIOD[int(c['freq']) & 15]
-                page, code = NOISE_PAGE, 3
+                page, code = UPLOAD_PAGE - 0x80 + NOISE_INDEX, NOISE_CODE
                 fo = doc_fo(rate)
             fo = max(1, min(65535, fo))
             cur = st[x]
             if cur is None or (x < 2 and c['trig']):
-                out.append((t, ev(x, 1, step, note_bytes(page, code, fo))))
-            elif page != cur[0] or abs(fo - cur[1]) > max(1, cur[1] // 300):
-                out.append((t, ev(x, 3, step, note_bytes(page, code, fo))))
-            elif step != cur[2]:
-                out.append((t, ev(x, 0, step)))
-            else:
+                out.append((t, ev(x, 1, 14, note_bytes(page, code, fo))))
+                out.append((t, vol_bytes(x, vol)))
+                st[x] = [page, fo, vol]
                 continue
-            st[x] = (page, fo, step)
+            if page != cur[0] or abs(fo - cur[1]) > max(1, cur[1] // 300):
+                out.append((t, ev(x, 3, 14, note_bytes(page, code, fo))))
+                cur[0], cur[1] = page, fo
+            if abs(vol - cur[2]) >= 2 or (vol != cur[2] and vol < 8):
+                out.append((t, vol_bytes(x, vol)))
+                cur[2] = vol
     for x in range(4):
         if st[x] is not None:
             out.append((len(frames), ev(x, 0, 15)))

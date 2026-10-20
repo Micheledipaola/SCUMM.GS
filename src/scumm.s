@@ -4145,8 +4145,9 @@ ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
 * voice 7 with bit 7 set addresses oscillator n (low byte of the word):
 *   high byte 0   the volume step in the control byte (15 = halt it)
 *   high byte 1   a note: four more bytes follow, page, size code, frequency
-*   high byte 3   the same, but the oscillator keeps running: its phase stays
-*                  (a bend, a change of wave) - the NES scores
+*   high byte 3   the same, but the oscillator keeps running: its phase and
+*                  volume stay (a bend, a change of wave) - the NES scores
+*   high byte 4   the volume to the byte (see :fine4)
 ZmExt            lda   ZmFo
                  and   #$00FF
                  sta   ZxN
@@ -4162,7 +4163,9 @@ ZmExt            lda   ZmFo
                  cmp   #2
                  bne   :nonup
                  jmp   ZxUpload
-:nonup           ldx   #0                   ; 3: a note that keeps its phase
+:nonup           cmp   #4
+                 beq   :fine4
+                 ldx   #0                   ; 3: a note that keeps its phase
                  cmp   #3
                  bne   :nk
                  ldx   #1
@@ -4189,6 +4192,40 @@ ZmExt            lda   ZmFo
                  jmp   DocWr
 :ferma           jmp   ZxHalt
 :fine            rts
+* 4: the volume to the byte (the DOC's own scale): the high nibble in the
+* control byte, the low one over the oscillator number.
+:fine4           lda   ZmFo
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 and   #$000F
+                 sta   ZxFr
+                 lda   ZmStepN
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 ora   ZxFr
+                 ora   #$0100               ; (what ZxVolOf takes for a byte)
+                 sta   ZxFr
+                 lda   ZxN
+                 and   #$000F
+                 sta   ZxN
+                 asl   a
+                 tax
+                 lda   ZxRun,x
+                 beq   :fine
+                 lda   ZxFr
+                 sta   ZxStep,x
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jmp   DocWr
 :nota            ldy   ZmPtr
                  lda   [zpMus],y
                  sta   ZxPgSz
@@ -4203,9 +4240,11 @@ ZmExt            lda   ZmFo
                  lda   ZxN
                  asl   a
                  tax
+                 lda   ZxKeep
+                 bne   :k1
                  lda   ZmStepN
                  sta   ZxStep,x
-                 lda   #1
+:k1              lda   #1
                  sta   ZxRun,x
                  php
                  sei
@@ -4230,6 +4269,8 @@ ZmExt            lda   ZmFo
                  xba
                  and   #$00FF
                  jsr   DocWr
+                 lda   ZxKeep
+                 bne   :nov
                  lda   ZmStepN
                  jsr   ZxVolOf
                  pha
@@ -4239,7 +4280,7 @@ ZmExt            lda   ZmFo
                  tax
                  pla
                  jsr   DocWr
-                 lda   ZxPgSz
+:nov             lda   ZxPgSz
                  and   #$00FF
                  clc
                  adc   #$0080
@@ -4368,10 +4409,14 @@ ZxHaltReg        lda   ZxN
 ZxVolTab         dw    150,122,100,82,67,55,45,37,30,25,20,16,13,11,8,0
 
 * ZxVolOf - A = volume step, A = what the DOC register gets.
-ZxVolOf          asl   a
+ZxVolOf          cmp   #$0100
+                 bcc   :tab
+                 and   #$00FF               ; already a DOC volume
+                 bra   :have
+:tab             asl   a
                  tax
                  lda   ZxVolTab,x
-                 beq   :z
+:have            beq   :z
                  pha
                  lda   MusMute
                  ora   MusLoadDuck
