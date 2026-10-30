@@ -17392,7 +17392,13 @@ AggiornaCredit   lda   InCarico
                  jsr   CredPulisci
                  stz   CredVis
                  rts
-:on              jsr   CredDisegna
+:on              lda   CredVis              ; already up: paint it again only
+                 beq   :disegna             ; now and then (a message or a
+                 inc   CredTick             ; load may have rubbed it out);
+                 lda   CredTick             ; every frame cost two thirds
+                 and   #15                  ; of the CPU on the title screen
+                 bne   :fine
+:disegna         jsr   CredDisegna
                  lda   #1
                  sta   CredVis
 :fine            rts
@@ -18507,6 +18513,7 @@ InCarico         ds    2      ; 1 while the black "Loading..." is up
 IsZak            ds    2      ; the game is Zak McKracken
 ScrVerbi         ds    2      ; script that rebuilds verbs after save screen
 CredVis          ds    2      ; the splash credit is on the panel
+CredTick         ds    2      ; frames since it was last painted
 IdxPos           ds    2
 TabN             ds    2
 TabMax           ds    2
