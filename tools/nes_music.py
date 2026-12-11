@@ -584,7 +584,14 @@ def channel_events(frames):
             vol = int(round(150.0 * GAIN * CH_GAIN[x] * lvl / 15.0))
             if vol <= 0:
                 if st[x] is not None:
-                    out.append((t, ev(x, 0, 15)))
+                    # no cut in mid-cycle: the volume drops to a quarter for
+                    # one tick and the oscillator halts on the next (a click
+                    # less where the wave is far from its middle)
+                    if st[x][2] > 12:
+                        out.append((t, vol_bytes(x, st[x][2] // 4)))
+                        out.append((t + 1, ev(x, 0, 15)))
+                    else:
+                        out.append((t, ev(x, 0, 15)))
                     st[x] = None
                 continue
             vol = min(255, vol)
@@ -616,6 +623,7 @@ def channel_events(frames):
     for x in range(4):
         if st[x] is not None:
             out.append((len(frames), ev(x, 0, 15)))
+    out.sort(key=lambda e: e[0])          # stable: the late halts fall into place
     return out
 
 
