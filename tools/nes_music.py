@@ -481,8 +481,8 @@ def simulate(blob, tail=45, cap=60 * 120):
 UPLOAD_PAGE = 0xCA                       # pulses and triangle at DOC $CA00-$D..; the noise table lands on $E000 (8-page aligned)
 KLIST = [1, 2, 3, 5, 8, 13, 24]          # harmonics, fewer for higher notes
 ALIAS_HZ = 6000.0                        # harmonics above this would alias
-GAIN = 0.7                               # all NES channels, against the DOC
-CH_GAIN = [1.0, 1.0, 1.25, 0.92]         # pulse, pulse, triangle, noise: the mixer's weights
+GAIN = 0.55                              # all NES channels, against the DOC
+CH_GAIN = [1.0, 1.0, 1.25, 0.55]         # pulse, pulse, triangle, noise: the mixer's weights
 VOLTAB = [150, 122, 100, 82, 67, 55, 45, 37, 30, 25, 20, 16, 13, 11, 8]
 TRI_DUTY = [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,
             7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6, -7, -8]
@@ -490,15 +490,17 @@ DUTIES = [0.125, 0.25, 0.5]
 
 
 def pulse_page(duty, k):
-    out = bytearray()
+    vals = []
     for i in range(256):
         x = i / 256.0
         v = 0.0
         for h in range(1, k + 1):
             v += (2.0 / (math.pi * h)) * math.sin(math.pi * h * duty) \
                 * math.cos(2 * math.pi * h * (x - duty / 2))
-        out.append(max(1, min(255, int(round(128 + 128 * v)))))
-    return bytes(out)
+        vals.append(v)
+    pk = max(abs(x) for x in vals)
+    sc = min(1.0, 0.93 / pk) if pk else 1.0
+    return bytes(max(1, min(255, int(round(128 + 128 * v * sc)))) for v in vals)
 
 
 def tri_page():
