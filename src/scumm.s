@@ -156,6 +156,7 @@ ZAKSCR           =     155            ; Zak scripts; Maniac's index has 179
 ZAKS1SOGNO       =     $0082          ; script 1: office ESC -> dream (ZakEnh)
 NVARS            =     256
 MAXOBJ           =     800
+GEOMAX           =     34                   ; objects a room can have in the picture table
 MAXSCR           =     256
 MAXCOS           =     64
 MAXSND           =     128
@@ -3404,10 +3405,11 @@ MusUnduck        lda   MusLoadDuck
 * player's own: one sound at a time, a new one wins over the one playing
 * unless that has the higher priority, and a "restartable" sound that was
 * pushed out waits and starts again once the other is done.
-ZMHEAD           =     14342                ; 6 + 128 slots of 16 + 48 waves
+ZMHEAD           =     22022                ; 6 + 128 slots of 16 + 78 waves
+ZXBASE           =     12                   ; first oscillator of the extra voices
 ZMBUF            =     52000                ; the longest sound is 49K
 ZMWAVES          =     2054                 ; where the waves start
-ZMPAGES          =     48
+ZMPAGES          =     78
 ZMCACHE          =     24576                ; short sounds, kept after their first play
 ZMSMALL          =     1500                 ; the longest sound that is kept
 
@@ -3449,7 +3451,7 @@ LoadZMus         stz   ZmOn
                  cmp   #$5355               ; 'U','S'
                  bne   :no
                  PushLong #ZMBUF
-                 PushWord #$C000
+                 PushWord #$C010            ; not across a bank: samples are copied from it
                  jsr   GetBlock
                  bcs   :no
                  lda   BlockLo
@@ -3907,7 +3909,11 @@ ZmEvent          ldy   ZmPtr
                  cmp   #3
                  bcc   :voce
                  beq   :voce
-                 bra   :prossimo            ; 7: a pause only
+                 lda   ZmCtl                ; 7: a pause only, unless bit 7
+                 and   #$0080               ; says one of the extra voices
+                 beq   :prossimo
+                 jsr   ZmExt
+                 bra   :prossimo
 :timer           lda   ZmFo
                  sta   Vars+VO_MUSTIMER
                  bra   :prossimo
@@ -4027,6 +4033,19 @@ ZmHaltAll        lda   ZmOn
                  inx
                  cpx   #8
                  bcc   :lp
+                 ldx   #0
+:ex              lda   ZxRun,x
+                 beq   :nx
+                 phx
+                 txa
+                 lsr   a
+                 sta   ZxN
+                 jsr   ZxHalt
+                 plx
+:nx              inx
+                 inx
+                 cpx   #32
+                 bcc   :ex
 :fine            rts
 
 * ZmHaltV - X = voice * 2.
@@ -4136,6 +4155,303 @@ ZmHBOff          lda   ZmHB
                  _DelHeartBeat
 :fine            rts
 ZmVolTab         dw    140,111,88,70,56,44,35,28,22,18,14,11,9,7,6,0
+*=======================================================================
+* ZmExt - the extra voices: sixteen oscillators from ZXBASE up
+*=======================================================================
+* A MIDI score needs more than the four voices of the PCjr. An event of
+* voice 7 with bit 7 set addresses oscillator n (low byte of the word):
+*   high byte 0   the volume step in the control byte (15 = halt it)
+*   high byte 1   a note: four more bytes follow, page, size code, frequency
+*   high byte 3   the same, but the oscillator keeps running: its phase and
+*                  volume stay (a bend, a change of wave) - the NES scores
+*   high byte 4   the volume to the byte (see :fine4)
+ZmExt            lda   ZmFo
+                 and   #$00FF
+                 sta   ZxN
+                 lda   ZmCtl
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 and   #$000F
+                 sta   ZmStepN
+                 lda   ZmFo
+                 xba
+                 and   #$00FF
+                 cmp   #2
+                 bne   :nonup
+                 jmp   ZxUpload
+:nonup           cmp   #4
+                 beq   :fine4
+                 ldx   #0                   ; 3: a note that keeps its phase
+                 cmp   #3
+                 bne   :nk
+                 ldx   #1
+:nk              stx   ZxKeep
+                 cmp   #0
+                 bne   :nota
+                 lda   ZmStepN
+                 cmp   #15
+                 bcs   :ferma
+                 lda   ZxN
+                 asl   a
+                 tax
+                 lda   ZxRun,x
+                 beq   :fine
+                 lda   ZmStepN
+                 sta   ZxStep,x
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jmp   DocWr
+:ferma           jmp   ZxHalt
+:fine            rts
+* 4: the volume to the byte (the DOC's own scale): the high nibble in the
+* control byte, the low one over the oscillator number.
+:fine4           lda   ZmFo
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 and   #$000F
+                 sta   ZxFr
+                 lda   ZmStepN
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 ora   ZxFr
+                 ora   #$0100               ; (what ZxVolOf takes for a byte)
+                 sta   ZxFr
+                 lda   ZxN
+                 and   #$000F
+                 sta   ZxN
+                 asl   a
+                 tax
+                 lda   ZxRun,x
+                 beq   :fine
+                 lda   ZxFr
+                 sta   ZxStep,x
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jmp   DocWr
+:nota            ldy   ZmPtr
+                 lda   [zpMus],y
+                 sta   ZxPgSz
+                 iny
+                 iny
+                 lda   [zpMus],y
+                 sta   ZxFr
+                 lda   ZmPtr
+                 clc
+                 adc   #4
+                 sta   ZmPtr
+                 lda   ZxN
+                 asl   a
+                 tax
+                 lda   ZxKeep
+                 bne   :k1
+                 lda   ZmStepN
+                 sta   ZxStep,x
+:k1              lda   #1
+                 sta   ZxRun,x
+                 php
+                 sei
+                 lda   ZxKeep
+                 bne   :keep
+                 jsr   ZxHaltReg            ; it starts from the top
+:keep
+                 lda   ZxFr
+                 and   #$00FF
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$20
+                 tax
+                 lda   ZxFr
+                 xba
+                 and   #$00FF
+                 jsr   DocWr
+                 lda   ZxKeep
+                 bne   :nov
+                 lda   ZmStepN
+                 jsr   ZxVolOf
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 pla
+                 jsr   DocWr
+:nov             lda   ZxPgSz
+                 and   #$00FF
+                 clc
+                 adc   #$0080
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$80
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxPgSz
+                 xba
+                 and   #$00FF
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$C0
+                 tax
+                 pla
+                 jsr   DocWr
+                 lda   ZxN                  ; free-running, side by side
+                 and   #1
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$A0
+                 tax
+                 pla
+                 jsr   DocWr
+                 plp
+                 rts
+
+* ZxUpload - a recorded sample comes with the sound that plays it, and goes
+* into DOC RAM when that sound starts. The event is followed by one word
+* (low byte: first page, the high byte of the DOC address; high byte: how
+* many pages) and then that many 256-byte pages. Two sounds can share the
+* same region of DOC RAM, and main memory keeps nothing of it afterwards.
+ZxUpload         ldy   ZmPtr
+                 lda   [zpMus],y
+                 sta   ZxFr
+                 lda   ZmPtr
+                 clc
+                 adc   #2
+                 sta   ZmPtr                ; now at the data
+                 clc
+                 adc   zpMus
+                 sta   zpDoc
+                 lda   zpMus+2
+                 adc   #0
+                 sta   zpDoc+2
+                 lda   ZxFr
+                 xba
+                 and   #$00FF
+                 sta   MusTmp               ; the page count
+                 xba                        ; ... times 256
+                 clc
+                 adc   ZmPtr
+                 sta   ZmPtr                ; the next event follows the data
+                 lda   ZxFr
+                 and   #$00FF
+                 xba
+                 sta   ZxFr                 ; the DOC address of the first page
+                 php
+                 sei
+                 sep   #$20
+                 mx    %10
+:w               lda   >$E1C03C
+                 bmi   :w
+                 lda   #$4F
+                 sta   >$E1C03C
+:w2              lda   >$E1C03C
+                 bmi   :w2
+                 rep   #$20
+                 mx    %00
+                 lda   ZxFr
+                 sta   >$E1C03E
+                 sep   #$30
+                 mx    %11
+:w3              lda   >$E1C03C
+                 bmi   :w3
+                 lda   #$6F
+                 sta   >$E1C03C
+                 ldx   MusTmp
+                 ldy   #$00
+:lp              lda   >$E1C03C
+                 bmi   :lp
+                 lda   [zpDoc],y
+                 sta   >$E1C03D
+                 iny
+                 bne   :lp
+                 inc   zpDoc+1
+                 dex
+                 bne   :lp
+:w4              lda   >$E1C03C
+                 bmi   :w4
+                 lda   #$0F
+                 sta   >$E1C03C
+                 plp
+                 mx    %00
+                 rts
+
+* ZxHalt - oscillator ZxN stops. ZxHaltReg: only the register.
+ZxHalt           lda   ZxN
+                 asl   a
+                 tax
+                 stz   ZxRun,x
+ZxHaltReg        lda   ZxN
+                 and   #1
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 ora   #$0001
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$A0
+                 tax
+                 pla
+                 jmp   DocWr
+
+ZxVolTab         dw    150,122,100,82,67,55,45,37,30,25,20,16,13,11,8,0
+
+* ZxVolOf - A = volume step, A = what the DOC register gets.
+ZxVolOf          cmp   #$0100
+                 bcc   :tab
+                 and   #$00FF               ; already a DOC volume
+                 bra   :have
+:tab             asl   a
+                 tax
+                 lda   ZxVolTab,x
+:have            beq   :z
+                 pha
+                 lda   MusMute
+                 ora   MusLoadDuck
+                 bne   :muto
+                 pla
+                 ldx   MusLvl
+                 jmp   ScaleVol
+:muto            pla
+:z               lda   #0
+                 rts
+
+ZxN              ds    2
+ZxKeep           ds    2
+ZxFr             ds    2
+ZxPgSz           ds    2
+ZxRun            ds    32     ; per extra voice: it is going
+ZxStep           ds    32     ; and its volume step
+
 
 * ZmVolOf - A = volume step, A = what the DOC register gets.
 ZmVolOf          asl   a
@@ -4257,6 +4573,27 @@ ZmApplyVol0      ldx   #0
                  inx
                  cpx   #8
                  bcc   :lp
+                 ldx   #0
+:ex              lda   ZxRun,x
+                 beq   :nx
+                 phx
+                 lda   ZxStep,x
+                 jsr   ZxVolOf
+                 sta   ZmTmp
+                 plx
+                 phx
+                 txa
+                 lsr   a
+                 clc
+                 adc   #ZXBASE+$40
+                 tax
+                 lda   ZmTmp
+                 jsr   DocWr
+                 plx
+:nx              inx
+                 inx
+                 cpx   #32
+                 bcc   :ex
                  rts
 
 *=======================================================================
@@ -4739,16 +5076,6 @@ PosaSuScena      lda   #1
 * actorOps Color: costume colour index -> the colour that is drawn.
 * V2 (both games) starts from identity 0..15, then Color(index, colour)
 * writes ActPal[index]=colour. DrawPal is that table plus the two
-* ClassicCostumeRenderer rules: index 12 is skin ($0C), and the
-* costume's single colour byte is replaced with palette[0].
-RemapColore      lda   CelColor
-                 and   #$000F
-                 tax
-                 lda   DrawPal,x
-                 and   #$00FF
-                 sta   CelColor
-                 rts
-
 ResetPalUno      lda   ActIdx               ; identity 0..15 for one actor
                  asl   a
                  asl   a
@@ -8070,8 +8397,20 @@ DentroCasella    pha
                  cmp   #2                   ; 2: only locked (Annie)
                  beq   :no
 :aperto          anop
-                 lda   BoxQy                ; one cell of slack above and on
-                 inc   a                    ; the sides: the door, the card
+* A locked box ($40) gets no slack: the point must really lie in it. With
+* the slack, Seattle's walk point for the tree branch (14,52) fell into
+* locked box 4 (one row below) instead of box 6, and Zak could not walk
+* into it ("I can't reach it").
+                 lda   #1
+                 sta   BoxSlack
+                 lda   BoxFlag
+                 and   #$00C0
+                 cmp   #$0040
+                 bne   :conslack
+                 stz   BoxSlack
+:conslack        lda   BoxQy                ; one cell of slack above and on
+                 clc
+                 adc   BoxSlack             ; the sides: the door, the card
                  cmp   BoxUy                ; and the rug sit on the edge.
                  bcc   :no                  ; No slack below: room 3 stairs
                  lda   BoxLy                ; box0 (mask 3) must not keep the
@@ -8079,11 +8418,13 @@ DentroCasella    pha
                  bcc   :no                  ; trails while walking down.
                  jsr   LatiACasella
                  lda   BoxQx
-                 inc   a
+                 clc
+                 adc   BoxSlack
                  cmp   BoxSx
                  bcc   :no
                  lda   BoxDx
-                 inc   a
+                 clc
+                 adc   BoxSlack
                  cmp   BoxQx
                  bcc   :no
                  clc
@@ -8491,7 +8832,16 @@ LockSeInvis      stz   BoxLockOk
                  sta   BoxLockOk
 :no              rts
 
-AvviaCamminoQui  lda   IsZak
+* Room 0 is no room: there is no walk-box table to search, and a script that
+* is still walking somebody while the game is between rooms (F5 skipping
+* the intro: the boss scene goes on a moment after loadRoom(0)) would spin
+* in the box search for ever. Nothing to walk on, so nobody walks.
+AvviaCamminoQui  lda   CurRoom
+                 bne   :stanza
+                 ldx   ActIdx
+                 stz   ActMoving,x
+                 rts
+:stanza          lda   IsZak
                  bne   :zak
                  lda   ActArg
                  sta   BoxQx
@@ -8648,6 +8998,27 @@ ProssimaTappa    lda   IsZak
                  brl   :dritto
 :mmprox          sta   BoxProx
                  ldx   ActIdx
+                 cmp   ActBox,x
+                 bne   :mmcross
+* The matrix says "next box: the one you are in" for a box that has no way
+* in (the bathtub, row of its own): do not walk straight into it. Go to
+* the point of this box nearest to the goal and stop there.
+                 lda   ActFinX,x
+                 sta   BoxQx
+                 lda   ActFinY,x
+                 sta   BoxQy
+                 lda   ActBox,x
+                 jsr   PuntoNellaCasella
+                 ldx   ActIdx
+                 lda   BoxCx
+                 sta   ActDstX,x
+                 lda   BoxCy
+                 sta   ActDstY,x
+                 lda   #1
+                 sta   ActUltima,x
+                 stz   ActErr,x
+                 brl   :controlla
+:mmcross         ldx   ActIdx
                  lda   ActX,x
                  sta   BoxQx
                  lda   ActY,x
@@ -9435,9 +9806,19 @@ hEndCut          lda   IsZak
                  jsr   FollowCamera         ; mean going where he is
                  bra   :cursore
 :stanza          lda   CutRoom
+                 beq   :ego                 ; it began with no room at all
                  cmp   CurRoom
                  beq   :cursore
                  jsr   ChangeRoom
+                 bra   :cursore
+* Room 0 is no room: a scene that was opened before any room was loaded
+* (the F5 that skips Zak's intro: the game-start script puts the disk screen
+* on top of it) must not take us back to a black screen. Go where the
+* player character is, as when the camera follows him.
+:ego             lda   #CAM_SEGUI
+                 sta   CamMode
+                 lda   Vars+VO_EGO
+                 jsr   FollowCamera
 :cursore         lda   CutCursor
                  cmp   #3
                  bcc   :ok
@@ -11357,7 +11738,34 @@ CheckSentence    lda   #SCR_SENT
 *=======================================================================
 TrovaOggetto     lda   RoomH
                  beq   :no
-                 ldy   #20
+                 lda   GeoFull              ; the room's objects are in the table:
+                 beq   :lento               ; a short scan instead of a header walk
+                 lda   GeoN
+                 sta   NumRoomObj
+                 asl   a
+                 sta   ObjTabLen
+                 ldx   #0
+:fs              lda   GeoId,x
+                 cmp   ObjFound
+                 beq   :ftrovato
+                 inx
+                 inx
+                 cpx   ObjTabLen
+                 bcc   :fs
+                 stx   ObjIdx
+                 sec
+                 rts
+:ftrovato        stx   ObjIdx
+                 txa
+                 clc
+                 adc   ObjTabLen
+                 adc   #28
+                 tay
+                 lda   [zpRaw],y
+                 sta   ObjCd
+                 clc
+                 rts
+:lento           ldy   #20
                  lda   [zpRaw],y
                  and   #$00FF
                  sta   NumRoomObj
@@ -11677,18 +12085,6 @@ LeggiObj         lda   #28                  ; the first table holds the
 :esci            sec
                  rts
 
-* CalcA * CalcB -> A (8-bit factors, product fits in 16 bits for objects)
-Mul8             lda   CalcA
-                 sta   TmpW
-                 lda   #0
-                 ldx   CalcB
-                 beq   :z
-:m               clc
-                 adc   TmpW
-                 dex
-                 bne   :m
-:z               rts
-
 *=======================================================================
 * PuliscoRett - put the clean background back where the object is
 *=======================================================================
@@ -11892,7 +12288,37 @@ RidisegnaRett    lda   Vars+VO_LIGHTS
                  asl   a
                  sta   AggIdx
 
-:lp              lda   AggIdx               ; LeggiObj takes the picture from
+:lp              lda   GeoOn
+                 beq   :nogeo
+                 ldx   AggIdx
+                 cpx   #GEOMAX*2
+                 bcs   :nogeo
+                 lda   GeoW,x
+                 bne   :hasgeo
+                 brl   :prossimo            ; no picture
+:hasgeo          lda   GeoX,x
+                 cmp   AggR
+                 bcc   :gx1
+                 brl   :prossimo
+:gx1             lda   GeoX,x
+                 clc
+                 adc   GeoW,x
+                 cmp   AggX
+                 beq   :gfar
+                 bcs   :gx2
+:gfar            brl   :prossimo
+:gx2             lda   GeoY,x
+                 cmp   AggB
+                 bcc   :gy1
+                 brl   :prossimo
+:gy1             lda   GeoY,x
+                 clc
+                 adc   GeoH,x
+                 cmp   AggY
+                 beq   :gfar2
+                 bcs   :nogeo
+:gfar2           brl   :prossimo
+:nogeo           lda   AggIdx               ; LeggiObj takes the picture from
                  sta   ObjIdx               ; ObjIdx: without this it redraws
                  lda   #28                  ; another object's picture
                  clc
@@ -12643,6 +13069,7 @@ hDrawObject      jsr   VOW1
                  sta   [zpRaw],y
                  rep   #$20
                  mx    %00
+                 jsr   GeoSet1              ; the table must follow the object
 :stesso          jsr   LeggiObj
                  bcs   :fine
                  lda   DstX
@@ -12692,6 +13119,24 @@ SpegniStessoPosto
                  cmp   DrawObj              ; not itself
                  beq   :salta
                  sta   ScanObj
+                 lda   GeoOn                ; the table says at once if it is
+                 beq   :nogeo               ; not the same rectangle
+                 ldx   ScanIdx
+                 cpx   #GEOMAX*2
+                 bcs   :nogeo
+                 lda   GeoX,x
+                 cmp   RectX
+                 bne   :salta
+                 lda   GeoY,x
+                 cmp   RectY
+                 bne   :salta
+                 lda   GeoW,x
+                 cmp   RectW
+                 bne   :salta
+                 lda   GeoH,x
+                 cmp   RectH
+                 bne   :salta
+:nogeo           lda   ScanObj
                  sta   ObjNo
                  jsr   GetObjState
                  and   #8
@@ -13131,10 +13576,6 @@ hUnoB            jsr   VOB1
                  stz   Esito
                  rts
 
-hUnoW            jsr   VOW1
-                 stz   Esito
-                 rts
-
 hDueB            jsr   VOB1
                  jsr   VOB2
                  stz   Esito
@@ -13158,16 +13599,6 @@ hSetElev         jsr   VOB1
 :pos             sta   ActElev,x
                  jsr   SegnaAttore
 :fine            stz   Esito
-                 rts
-
-hDueBW           jsr   VOB1
-                 jsr   VOW2
-                 stz   Esito
-                 rts
-
-hDueWB           jsr   VOW1
-                 jsr   VOB2
-                 stz   Esito
                  rts
 
 *=======================================================================
@@ -13422,27 +13853,6 @@ hResB            jsr   FetchB
                  jsr   ResolveVar
                  stx   DestVar
                  jsr   VOB1
-                 lda   #0
-                 ldx   DestVar
-                 sta   Vars,x
-                 stz   Esito
-                 rts
-
-hResW            jsr   FetchB
-                 jsr   ResolveVar
-                 stx   DestVar
-                 jsr   VOW1
-                 lda   #0
-                 ldx   DestVar
-                 sta   Vars,x
-                 stz   Esito
-                 rts
-
-hTwoB            jsr   FetchB
-                 jsr   ResolveVar
-                 stx   DestVar
-                 jsr   VOB1
-                 jsr   VOB2
                  lda   #0
                  ldx   DestVar
                  sta   Vars,x
@@ -15381,19 +15791,6 @@ MostraCarico     lda   #15
                  rts
 
 * snd / sfx / te (LoadOneTool+StartUp) / se (SFXI) / n (plays)
-MostraAudio      jsr   CompilaAudio
-                 lda   TxtY
-                 clc
-                 adc   #10
-                 sta   TxtY
-                 lda   #15
-                 jsr   SetTextColor
-                 lda   #MsgAudio
-                 sta   zpStr
-                 lda   #^MsgAudio
-                 sta   zpStr+2
-                 jmp   DrawStrCenter
-
 CompilaAudio     lda   SndOn
                  and   #$000F
                  ora   #'0'
@@ -15473,6 +15870,25 @@ HoldSeLogo       lda   IsZak
 *=======================================================================
 * ChangeRoom - A = room number
 *=======================================================================
+* UccidiLocali - the scripts that belong to a room die with it
+UccidiLocali     ldx   #0
+:pulisci         lda   SlotWhere,x
+                 beq   :avanti
+                 lda   #MORTO
+                 sta   SlotStat,x
+                 cpx   CurSlot              ; was it the one running?
+                 bne   :avanti
+                 lda   #1                   ; then it must stop at once
+                 sta   SlotUcciso
+                 lda   CutLiv               ; its endCutscene will never run:
+                 beq   :avanti              ; without this ESC would never quit again
+                 dec   CutLiv
+:avanti          inx
+                 inx
+                 cpx   #SLOTS*2
+                 bcc   :pulisci
+                 rts
+
 ChangeRoom       pha                        ; new room
                  lda   CurRoom
                  beq   :noex                ; first room: nothing to leave
@@ -15493,7 +15909,8 @@ ChangeRoom       pha                        ; new room
                  pla
                  ora   #0
                  bne   :c_e
-                 brl   :vuota
+                 jsr   UccidiLocali         ; room 0: no file, but the old room's
+                 brl   :vuota               ; scripts must not go on without it
 :c_e             anop
 
 * the scripts that were running inside the old room's file have to go:
@@ -15693,10 +16110,99 @@ DecodeRoom       jsr   ConfineImmagini
                  sta   CopyLen
                  jsr   CopiaPixBg
 
+                 jsr   GeoFill
                  lda   #1                   ; what goes on top of it is put
                  sta   DaComporre           ; together separately
                  lda   #$FFFF
                  sta   BuioStato            ; and the lights are not known yet
+                 rts
+
+* GeoFill - where every picture of the room lies, worked out once. A walking
+* actor makes RidisegnaRett look at every object of the room for every
+* rectangle of every frame; with this table the ones that are far away cost
+* a compare instead of a lookup, a state read and a header decode.
+* GeoW = 0: no picture, never touches anything.
+* GeoSet1 - the object at ObjIdx has moved: its entry again
+GeoSet1          lda   GeoOn
+                 beq   :r
+                 lda   ObjIdx
+                 cmp   #GEOMAX*2
+                 bcs   :r
+                 jsr   LeggiObj
+                 ldx   ObjIdx
+                 bcc   GeoPut
+                 stz   GeoW,x
+:r               rts
+GeoPut           lda   DstX
+                 sta   GeoX,x
+                 lda   DstY
+                 sta   GeoY,x
+                 lda   BlkH
+                 sta   GeoH,x
+                 lda   BlkW
+                 sta   GeoW,x
+                 rts
+
+GeoFill          stz   GeoOn
+                 stz   GeoFull
+                 ldy   #20
+                 lda   [zpRaw],y
+                 and   #$00FF
+                 sta   AggNum
+                 asl   a
+                 sta   AggLen
+                 ldx   #0
+:z               stz   GeoW,x
+                 inx
+                 inx
+                 cpx   #GEOMAX*2
+                 bcc   :z
+                 lda   RoomH
+                 beq   :fine
+                 lda   AggNum
+                 beq   :fine
+                 dec   a
+                 asl   a
+                 sta   AggIdx
+:lp              lda   AggIdx
+                 cmp   #GEOMAX*2
+                 bcs   :next                ; beyond the table: looked up the slow way
+                 sta   ObjIdx
+                 clc
+                 adc   AggLen
+                 adc   #28
+                 tay
+                 lda   [zpRaw],y
+                 sta   ObjCd
+                 ldx   AggIdx
+                 lda   #$FFFF
+                 sta   GeoId,x
+                 lda   ObjCd
+                 beq   :next
+                 clc
+                 adc   #4
+                 tay
+                 lda   [zpRaw],y
+                 ldx   AggIdx
+                 sta   GeoId,x
+                 jsr   LeggiObj
+                 bcs   :next
+                 ldx   AggIdx
+                 jsr   GeoPut
+:next            lda   AggIdx
+                 sec
+                 sbc   #2
+                 sta   AggIdx
+                 bpl   :lp
+                 lda   #1
+                 sta   GeoOn
+                 lda   AggNum
+                 cmp   #GEOMAX+1
+                 bcs   :nof
+                 sta   GeoN
+                 sta   GeoFull
+:nof             rts
+:fine            stz   GeoOn
                  rts
 
 *=======================================================================
@@ -16521,6 +17027,55 @@ DecodeRLE        lda   zpRaw
 :pixel           lda   ColX
                  and   #1
                  sta   Dispari
+                 lda   ColFuori             ; a column that is not being redone:
+                 beq   :pixlp               ; step over its runs, no pixel by pixel
+                 lda   NoFast
+                 bne   :pixlp
+:sk              lda   Riga
+                 cmp   BlkH
+                 bcs   :skfine
+                 lda   RunLen
+                 bne   :sk2
+                 jsr   NextRun
+:sk2             lda   BlkH
+                 sec
+                 sbc   Riga
+                 cmp   RunLen
+                 bcc   :sk3
+                 lda   RunLen
+:sk3             sta   FatteOra
+                 lda   Dither               ; the dither tables carry over from
+                 bne   :sk4                 ; column to column: a run with its own
+                 lda   Riga                 ; colour has to leave it in them
+                 asl   a
+                 tax
+                 lda   Riga
+                 clc
+                 adc   FatteOra
+                 asl   a
+                 sta   FineTratto
+                 sep   #$20
+                 mx    %10
+:skf             lda   ColLo
+                 sta   DitLo,x
+                 lda   ColHi
+                 sta   DitHi,x
+                 inx
+                 inx
+                 cpx   FineTratto
+                 bcc   :skf
+                 rep   #$20
+                 mx    %00
+:sk4             lda   FatteOra
+                 clc
+                 adc   Riga
+                 sta   Riga
+                 lda   RunLen
+                 sec
+                 sbc   FatteOra
+                 sta   RunLen
+                 bra   :sk
+:skfine          brl   :finecol
 :pixlp           lda   RunLen
                  bne   :dentro
                  jsr   NextRun
@@ -18706,6 +19261,15 @@ AggB             ds    2
 AggNum           ds    2
 AggLen           ds    2
 AggIdx           ds    2
+GeoOn            ds    2
+NoFast           ds    2      ; test switch: 1 = the fast paths are off
+GeoFull          ds    2
+GeoN             ds    2
+GeoId            ds    GEOMAX*2
+GeoX             ds    GEOMAX*2
+GeoY             ds    GEOMAX*2
+GeoH             ds    GEOMAX*2
+GeoW             ds    GEOMAX*2
 DecFrame         ds    2
 LimbExtra        ds    2
 AnimArg          ds    2
@@ -18721,6 +19285,7 @@ BoxOff           ds    2
 NumBox           ds    2
 BoxLockOk        ds    2                    ; 1: locked+walk, 2: locked only
 BoxFlag          ds    2                    ; the box's own flag byte
+BoxSlack         ds    2                    ; 1: one cell of slack, 0: exact
 ClasseChiesta    ds    2                    ; classOf: the classes asked for
 DistIdxVero      ds    2                    ; getDist: ActIdx, to be put back
 PseudoVera       ds    2                    ; pseudoRoom: the real room
@@ -18955,7 +19520,6 @@ CelPx            ds    2
 CelRun           ds    2
 CelColor         ds    2
 CelSkip          ds    2      ; 1 = this run is the file's colour 0
-CelBuf           ds    128    ; one column of that cel, file colours
 
 * PaintCelDue: two columns of the cel as lists of runs, the second one
 * RUNUNO bytes along. A column is at most 100 rows, so it can hold at

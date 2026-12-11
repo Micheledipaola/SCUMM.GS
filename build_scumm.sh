@@ -117,7 +117,26 @@ if [ -d "$ZAK" ]; then
   python3 "$ROOT/tools/patch_zak_arm.py" stage/ZAK "$ZAK"
   # The game's own PCjr sound resources, run offline into DOC events.
   echo "==> Zak: sounds (ZMUS)"
-  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS | tail -1
+  # A General MIDI arrangement of the main titles (sound 95), if one is at
+  # music/ZAKTHEME.MID: not part of the repository, like the game's data.
+  THEME=""
+  if [ -f "$ROOT/music/ZAKTHEME.MID" ]; then
+    echo "    main titles from music/ZAKTHEME.MID"
+    THEME="--theme=95=$ROOT/music/ZAKTHEME.MID"
+  fi
+  # A recording of a fire (sound 80, the fire pit's crackle) in place of the
+  # PCjr noise, if there is one at music/FIRE.mp3: not in the repository.
+  FIRE=""
+  if [ -f "$ROOT/music/FIRE.mp3" ]; then
+    echo "    fire from music/FIRE.mp3"
+    FIRE="--fire=80=$ROOT/music/FIRE.mp3"
+  fi
+  if [ -f "$ROOT/music/SNORE.mp3" ]; then
+    echo "    snore from music/SNORE.mp3"
+    FIRE="$FIRE --snore=81=$ROOT/music/SNORE.mp3"
+  fi
+  # silenced: the door opening/closing (10, 11) and the squirrel (93) sounded bad
+  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE --mute=10,11,93 | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2

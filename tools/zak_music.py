@@ -42,6 +42,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import v2tables as T
+import midi_zmus
 from lfl import Index
 
 TICK_HZ = 236                     # the player's own clock
@@ -546,16 +547,18 @@ def buzz_wave(harmonics=12):
 
 
 def wave_block():
-    """48 pages for DOC RAM $8000. The 2048-byte tables must sit on an
+    """78 pages for DOC RAM $8000. The 2048-byte tables must sit on an
     8-page boundary (the DOC masks the page by the table size), so the
     256-byte waves come first: 0 soft lead square, 1 reed, 2 and 3 squares
     with 3 and 2 harmonics, 4 sine, 5 triangle, 6-7 unused; then 8 white
-    noise, 16 periodic noise, 24 hat, 32 snare, 40 kick."""
+    noise, 16 periodic noise, 24 hat, 32 snare, 40 kick; then the 30 pages
+    of the General MIDI timbres (midi_zmus.WAVE0 = 48)."""
     return (soft_square(4) + buzz_wave() + soft_square(3, 84, 1.3)
             + soft_square(2, 90, 1.0) + sine_wave() + triangle_wave()
             + bytes([128]) * 512
             + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
-            + drum_wave(1) + drum_wave(2) + drum_wave(3))
+            + drum_wave(1) + drum_wave(2) + drum_wave(3)
+            + midi_zmus.timbre_waves())
 
 
 def drum_events(ev):
@@ -621,7 +624,26 @@ def tweak_events(n, ev, lp):
     return out, lp
 
 
-def build(datadir, out, verbose=True, only=None, tweak=True):
+def midi_theme(path, ev):
+    """A MIDI file in place of sound n. The game's own score keeps one
+    thing worth keeping: the music-timer events its scripts wait for (a
+    credit changes, the camera pans). They are kept, squeezed in time so the
+    last one falls near the end of the arrangement."""
+    import mido
+    length = mido.MidiFile(path).length
+    tm = [(t, st) for t, v, st in ev if v == 4 and t < 160 * OUT_HZ]
+    if tm:
+        scale = length * OUT_HZ * 0.97 / (tm[-1][0] + 3 * OUT_HZ)
+        timers = [(int(round(t * scale)), st & 0xFFFF) for t, st in tm]
+    else:
+        timers = []
+    mev, _ = midi_zmus.build_events(path, timers)
+    pk = midi_zmus.pack(mev)
+    return pk, 0, [(mev[-1][0] if mev else 0, 5, None)]
+
+
+def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
+          samples=None):
     ix = Index(datadir)
     nsnd = len(ix.sounds)
     if nsnd > NSLOTS:
@@ -629,7 +651,8 @@ def build(datadir, out, verbose=True, only=None, tweak=True):
     cache = {}
     table = []
     body = bytearray()
-    hdr = 6 + 16 * NSLOTS + len(wave_block())
+    waves = wave_block()
+    hdr = 6 + 16 * NSLOTS + len(waves)
     stats = []
     for n in range(nsnd):
         blob = sound_blob(ix, n, cache)
@@ -646,7 +669,27 @@ def build(datadir, out, verbose=True, only=None, tweak=True):
         if tweak:
             ev, lp = tweak_events(n, ev, lp)
         ev = drum_events(ev)
-        pk, loff = pack_events(ev, lp)
+        if samples and n in samples:
+            # a recorded sample in place of the PCjr sound: the same slot
+            # (priority, restart), its own events, and the sample's pages
+            import sample_zmus
+            kind, path = samples[n]
+            if kind == 'mute':               # a PCjr effect that did not survive the DOC
+                import struct
+                pk, loff = struct.pack('<BBH', 2, 5, 0), 0
+                lp = None
+            elif kind == 'fire':
+                pk, loff = sample_zmus.fire(path)
+                lp = 0
+            else:
+                pk, loff = sample_zmus.snore(path, ev[-1][0])
+                lp = None
+            ev = [(0, 5, None)]
+        elif themes and n in themes:
+            pk, loff, ev = midi_theme(themes[n], ev)
+            lp = None
+        else:
+            pk, loff = pack_events(ev, lp)
         if lp is None:
             ltick, loff = 0xFFFF, 0
         else:
@@ -659,7 +702,7 @@ def build(datadir, out, verbose=True, only=None, tweak=True):
         table += [(0, 0, 0, 0, 0xFFFF, 0)] * (NSLOTS - len(table))
         for off, ln, pr, rs, lt, lo in table:
             f.write(struct.pack('<IIBBHI', off, ln, pr, rs, lt, lo))
-        f.write(wave_block())
+        f.write(waves)
         f.write(body)
     if verbose:
         for n, ne, nb, sec, ended, lp in stats:
@@ -728,4 +771,20 @@ if __name__ == '__main__':
         if '--only' in a:
             only = {int(x) for x in a[a.index('--only') + 1].split(',')}
         # the taste tweaks are Zak's: sound numbers mean other things in Maniac
-        build(a[0], a[1], only=only, tweak='--plain' not in a)
+        themes = {}
+        for x in a:
+            if x.startswith('--theme='):
+                n, path = x[8:].split('=', 1)
+                themes[int(n)] = path
+        samples = {}
+        for x in a:
+            for kind in ('fire', 'snore'):
+                if x.startswith('--%s=' % kind):
+                    n, path = x[len(kind) + 3:].split('=', 1)
+                    samples[int(n)] = (kind, path)
+        for x in a:
+            if x.startswith('--mute='):
+                for n in x[7:].split(','):
+                    samples[int(n)] = ('mute', '')
+        build(a[0], a[1], only=only, tweak='--plain' not in a,
+              themes=themes or None, samples=samples or None)
