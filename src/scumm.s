@@ -18569,7 +18569,8 @@ TabDisco         dw    Vars,512
                  dw    InvPos,INVSLOTS*2
                  dw    InvLen,INVSLOTS*2
                  dw    InvTop,2
-                 dw    InvBuf,INVARENA
+                 dw    InvBuf,7680
+                 dw    RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64   ; the file keeps its 8192 bytes of arena; the last 512 are not held in memory
                  dw    NomiObj,NNOMI*2
                  dw    NomiBuf,NNOMI*24
                  dw    CutRoom,2
@@ -19638,7 +19639,7 @@ InvObj           ds    {80}*2               ; what is being carried
 InvPos           ds    {80}*2               ; where its description sits
 InvLen           ds    {80}*2               ; and how long it is
 InvTop           ds    2                    ; first free byte of the arena
-InvBuf           ds    {INVARENA}               ; the descriptions themselves
+InvBuf           ds    7680               ; the descriptions themselves
 ToltoNo          ds    2
 ToltoPos         ds    2
 ToltoLen         ds    2
