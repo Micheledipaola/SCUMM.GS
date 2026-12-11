@@ -80,7 +80,7 @@ MSGMAX           =     240
 NNOMI            =     10             ; renamed objects
 INVSLOTS         =     80             ; objects that can be carried, as
 *                                     ; in the reference interpreter
-INVARENA         =     8192           ; their descriptions, packed one
+INVARENA         =     7680           ; their descriptions, packed one
 *                                     ; after another: the longest obcd
 *                                     ; in Zak is 467 bytes, and a fixed
 *                                     ; slot wide enough for that one,
@@ -19638,7 +19638,7 @@ InvObj           ds    {80}*2               ; what is being carried
 InvPos           ds    {80}*2               ; where its description sits
 InvLen           ds    {80}*2               ; and how long it is
 InvTop           ds    2                    ; first free byte of the arena
-InvBuf           ds    {8192}               ; the descriptions themselves
+InvBuf           ds    {INVARENA}               ; the descriptions themselves
 ToltoNo          ds    2
 ToltoPos         ds    2
 ToltoLen         ds    2
