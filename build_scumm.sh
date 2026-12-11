@@ -87,6 +87,7 @@ shopt -u nullglob
 
 echo "==> disk"
 rm -rf stage build/SCUMM.2mg
+mkdir -p build      # a fresh clone has no build/, and cadius cannot create the image there
 mkdir -p stage/MM
 cp src/SCUMM stage/
 shopt -s nullglob
