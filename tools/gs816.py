@@ -655,7 +655,7 @@ for code, modo, quale in ((0x29, 'imm', 'and'), (0x2D, 'abs', 'and'),
 
 for code, modo in ((0xC9, 'imm'), (0xCD, 'abs'), (0xDD, 'absx'),
                    (0xC5, 'dp'), (0xCF, 'long'), (0xD7, 'indly'),
-                   (0xD9, 'absy'), (0xC3, 'sr')):
+                   (0xD9, 'absy'), (0xC3, 'sr'), (0xD5, 'dpx')):
     def fcmp(c, modo=modo):
         if modo == 'imm':
             v = c.fw() if c.m16 else c.fb()
@@ -663,7 +663,7 @@ for code, modo in ((0xC9, 'imm'), (0xCD, 'abs'), (0xDD, 'absx'),
             v = c.leggi((c.s + c.fb()) & 0xFFFF, c.m16)
         else:
             addr = {'abs': c.a_abs, 'absx': c.a_absx, 'absy': c.a_absy,
-                    'dp': c.a_dp, 'long': c.a_long,
+                    'dp': c.a_dp, 'long': c.a_long, 'dpx': c.a_dpx,
                     'indly': c.a_ind_long_y}[modo]()
             v = c.leggi(addr, c.m16)
         _confronto(c, v, c.a, c.m16)

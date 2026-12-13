@@ -262,6 +262,31 @@ zpMask0          =     $3C            ; the room's own mask as decoded, kept
 *                                       so a piece of it can be put back
 zpCel            =     $40            ; the picture at the pair of columns
 zpCelM           =     $44            ; the mask, at those same columns
+zpCC             =     $48            ; the cel cache (CCInizio), a block of its own
+CCNB             =     256            ; cel cache buckets, 48 bytes each at the start
+CCDATA           =     12288          ; where the cached cels start (256*48)
+CCMARGINE        =     4400           ; room one recorded step may need
+* The cel cache's own variables live in the game's direct page, out of
+* the program bank (which is full) and a cycle cheaper to reach.
+CCOn             =     $50
+CCRec            =     $52
+CCPtr            =     $54
+CCTop            =     $56
+CCW              =     $58
+CCStart          =     $5A
+CCGen            =     $5C
+CCB              =     $5E
+CCT              =     $60
+CCCol            =     $62
+CCY              =     $64
+CCS              =     $66
+CCE              =     $68
+CCN              =     $6A
+CCIx             =     $6C
+CCIy             =     $6E
+CCV1             =     $70
+CCV2             =     $72
+CCKey            =     $74            ; 44 bytes: address, CelW, CelH, MirrorOn, SolaPrima, CelPal
 
 *=======================================================================
 Start            phk
@@ -315,6 +340,7 @@ Start            phk
                  adc   #$0500
                  sta   GameDP
                  tcd
+                 stz   CCOn                 ; the page is not cleared: no cel cache yet
 
 * 640 for the Standard File dialog, like the Finder; the game switches
 * to 320 once a folder has been chosen (Avvia320).
@@ -445,6 +471,7 @@ Start            phk
                  lda   #$00E0
                  sta   UserIface
 
+                 jsr   CCAlloca             ; last: what is left, if anything
                  lda   #1                   ; the boot script
                  jsr   StartScript
 
@@ -4699,6 +4726,7 @@ SlotCostume      sta   CostWant
                  sta   DestHi
                  lda   #COSTLEN
                  sta   DestMax
+                 jsr   CCAzzera             ; this slot gets new bytes: the cel cache forgets
                  jsr   LoadResIn
                  bcc   :caricato
                  brl   :male
@@ -5991,11 +6019,13 @@ PaintCelDue      stz   CelRun
                  and   #1
                  eor   #1
 :messa           sta   SolaPrima
-
+                 jsr   CCInizio             ; in the cache: drawn from there
+                 bcc   :ciclo
+                 rts
 :ciclo           lda   StreamCol
                  cmp   CelW
                  bcc   :c_e
-                 rts
+                 jmp   CCFine
 :c_e             stz   ListaOff
                  jsr   DecodeColonna
                  lda   StreamCol
@@ -6005,6 +6035,7 @@ PaintCelDue      stz   CelRun
                  lda   SolaPrima
                  beq   :coppia
                  stz   SolaPrima
+                 jsr   CCRecSingle
                  stz   ListaOff
                  lda   XA
                  sta   SingX
@@ -6014,11 +6045,12 @@ PaintCelDue      stz   CelRun
 :coppia          lda   StreamCol
                  cmp   CelW
                  bcc   :c_eseconda
+                 jsr   CCRecSingle
                  stz   ListaOff             ; odd number of columns
                  lda   XA
                  sta   SingX
                  jsr   BlitSingola
-                 rts
+                 jmp   CCFine
 :c_eseconda      lda   #RUNUNO
                  sta   ListaOff
                  jsr   DecodeColonna
@@ -6045,9 +6077,11 @@ PaintCelDue      stz   CelRun
                  inc   a
                  cmp   RoomW
                  bcs   :duesole
+                 jsr   CCRecPair
                  jsr   BlitCoppia
                  brl   :ciclo
-:duesole         stz   ListaOff
+:duesole         stz   CCRec                ; (never while recording: the cel is inside)
+                 stz   ListaOff
                  lda   XA
                  sta   SingX
                  jsr   BlitSingola
@@ -6135,6 +6169,472 @@ DecodeColonna    ldx   ListaOff             ; the list index stays in X
                  rts
 
 *=======================================================================
+* The cel cache
+*=======================================================================
+* A walk repeats the same few cels, and two thirds of the time a cel
+* takes went into reading its runs (DecodeColonna) and merging pairs of
+* columns (CoppiaMerge); the stores are the small part. So the first time
+* a cel is drawn, what those two produce is written down, step by step in
+* the order they are drawn: a column on its own keeps its list of runs, a
+* pair keeps its merged stretches (first row, row after the last, left
+* colour shifted up, right colour; $FFFF where a side is transparent).
+* The next time the cel comes round, those steps are replayed: the rows
+* the room shows, the mask of what stands in front and the stores are the
+* same routines as before.
+*
+* The key is the cel's address in the costume store, its width and
+* height, which way round it is drawn, whether its first column pairs up,
+* and the sixteen colours it is drawn in (lights and actor palette
+* included). Loading any resource empties the cache, since a costume slot
+* gets new bytes at the same address. A cel that does not fit inside the
+* room goes the old way; so does everything with NoFast set.
+*
+* The block is a bank of its own: 256 buckets of 48 bytes (generation,
+* where the steps are, the key), then the steps, allocated one after
+* another until there is no room and everything starts again.
+*
+* Steps: a word, $01nn (column nn on its own) or $02nn (columns nn and
+* nn+1), then a count, then 4 bytes a run or 8 bytes a stretch. A zero
+* word ends the cel.
+*=======================================================================
+CCAlloca         stz   CCOn
+                 PushLong #$FF00
+                 PushWord #$C010            ; locked, fixed, inside one bank
+                 jsr   GetBlock
+                 bcc   :ok
+                 PushLong #$8000
+                 PushWord #$C010
+                 jsr   GetBlock
+                 bcs   :fine                ; no cache: everything as before
+                 lda   #$8000-CCMARGINE
+                 bra   :top
+:ok              lda   #$FF00-CCMARGINE
+:top             sta   CCTop
+                 lda   BlockLo
+                 sta   zpCC
+                 lda   BlockHi
+                 sta   zpCC+2
+                 ldy   #0                   ; every bucket empty
+                 lda   #0
+:pul             sta   [zpCC],y
+                 iny
+                 iny
+                 cpy   #CCDATA
+                 bcc   :pul
+                 stz   CCGen
+                 lda   #1
+                 sta   CCOn
+                 jsr   CCReset
+:fine            rts
+
+* CCAzzera - forget every cel (a resource is being loaded)
+CCAzzera         lda   CCOn
+                 beq   CCRFine
+CCReset          inc   CCGen
+                 bne   :gen
+                 inc   CCGen                ; 0 is what an empty bucket holds
+:gen             lda   #CCDATA
+                 sta   CCPtr
+                 stz   CCRec
+CCRFine          rts
+
+*-----------------------------------------------------------------------
+* CCInizio - at the start of PaintCelDue. Carry set: the cel came out of
+* the cache and is drawn. Carry clear: draw it as usual (CCRec says
+* whether to write it down on the way).
+*-----------------------------------------------------------------------
+CCInizio         stz   CCRec
+                 lda   CCOn
+                 bne   :c_e
+:no              clc
+                 rts
+:c_e             lda   NoFast
+                 bne   :no
+                 lda   #0                   ; every column inside the room
+                 jsr   XdiColonna
+                 bmi   :no
+                 cmp   RoomW
+                 bcs   :no
+                 lda   CelW
+                 dec   a
+                 jsr   XdiColonna
+                 bmi   :no
+                 cmp   RoomW
+                 bcs   :no
+                 lda   zpStr                ; the key
+                 clc
+                 adc   CelSrc
+                 sta   CCKey
+                 lda   zpStr+2
+                 adc   #0
+                 and   #$00FF
+                 sta   CCKey+2
+                 lda   CelW
+                 sta   CCKey+4
+                 lda   CelH
+                 sta   CCKey+6
+                 lda   MirrorOn
+                 sta   CCKey+8
+                 lda   SolaPrima
+                 sta   CCKey+10
+                 ldx   #0
+:pal             lda   CelPal,x
+                 sta   CCKey+12,x
+                 inx
+                 inx
+                 cpx   #32
+                 bcc   :pal
+                 lda   CCKey                ; the bucket: a hash of the address
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 sta   CCT
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 lsr   a
+                 eor   CCT
+                 eor   CelW
+                 and   #CCNB-1
+                 asl   a                    ; * 48
+                 asl   a
+                 asl   a
+                 asl   a
+                 sta   CCT
+                 asl   a
+                 clc
+                 adc   CCT
+                 sta   CCB
+                 tay
+                 lda   [zpCC],y
+                 cmp   CCGen
+                 bne   :manca
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   CCY                  ; where its steps are
+                 iny
+                 iny
+                 ldx   #0
+:cfr             lda   [zpCC],y
+                 cmp   CCKey,x
+                 bne   :manca
+                 iny
+                 iny
+                 inx
+                 inx
+                 cpx   #44
+                 bcc   :cfr
+                 jsr   CCDisegna
+                 sec
+                 rts
+:manca           lda   CCPtr                ; write it down this time
+                 cmp   CCTop
+                 bcc   :posto
+                 jsr   CCReset
+:posto           lda   CCPtr
+                 sta   CCStart
+                 sta   CCW
+                 lda   #1
+                 sta   CCRec
+                 clc
+                 rts
+
+* CCSpazio - carry set (and the recording given up) if a step might not fit
+CCSpazio         lda   CCW
+                 cmp   CCTop
+                 bcc   :ok
+                 stz   CCRec
+                 sec
+                 rts
+:ok              clc
+                 rts
+
+*-----------------------------------------------------------------------
+* CCRecSingle - the column just decoded into list 0 goes out on its own
+*-----------------------------------------------------------------------
+CCRecSingle      lda   CCRec
+                 beq   :fine
+                 jsr   CCSpazio
+                 bcs   :fine
+                 ldy   CCW
+                 lda   StreamCol
+                 dec   a
+                 ora   #$0100
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 sty   CCN
+                 iny
+                 iny
+                 ldx   #0
+:lp              lda   RunEnd,x
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   RunCol,x
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   RunEnd,x
+                 inx
+                 inx
+                 cmp   CelH
+                 bcc   :lp
+                 sty   CCW
+                 txa
+                 lsr   a
+                 ldy   CCN
+                 sta   [zpCC],y
+:fine            rts
+
+*-----------------------------------------------------------------------
+* CCRecPair - the pair about to go to BlitCoppia: its stretches over the
+* whole height of the cel, the way CoppiaMerge walks them
+*-----------------------------------------------------------------------
+CCRecPair        lda   CCRec
+                 bne   :c_e
+                 rts
+:c_e             jsr   CCSpazio
+                 bcc   :ok
+                 rts
+:ok              ldy   CCW
+                 lda   StreamCol
+                 sec
+                 sbc   #2
+                 ora   #$0200
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 sty   CCN
+                 iny
+                 iny
+                 stz   CCT
+                 stz   CCS
+                 lda   ListaSx
+                 sta   CCIx
+                 lda   ListaDx
+                 sta   CCIy
+:lp              lda   CCS
+                 cmp   CelH
+                 bcs   :fatto
+                 ldx   CCIx
+                 lda   RunEnd,x
+                 ldx   CCIy
+                 cmp   RunEnd,x
+                 bcc   :min
+                 lda   RunEnd,x
+:min             sta   CCE
+                 ldx   CCIx
+                 lda   RunCol,x
+                 cmp   #$FFFF
+                 beq   :sxv
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+:sxv             sta   CCV1
+                 ldx   CCIy
+                 lda   RunCol,x
+                 sta   CCV2
+                 and   CCV1
+                 cmp   #$FFFF
+                 beq   :salta               ; both sides transparent
+                 lda   CCS
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   CCE
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   CCV1
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   CCV2
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 inc   CCT
+:salta           lda   CCE
+                 sta   CCS
+                 ldx   CCIx
+                 cmp   RunEnd,x
+                 bne   :n1
+                 inx
+                 inx
+                 stx   CCIx
+:n1              ldx   CCIy
+                 cmp   RunEnd,x
+                 bne   :lp
+                 inx
+                 inx
+                 stx   CCIy
+                 bra   :lp
+:fatto           sty   CCW
+                 lda   CCT
+                 ldy   CCN
+                 sta   [zpCC],y
+                 rts
+
+*-----------------------------------------------------------------------
+* CCFine - the cel is drawn: if it was written down, close it and file it
+*-----------------------------------------------------------------------
+CCFine           lda   CCRec
+                 beq   :fine
+                 stz   CCRec
+                 ldy   CCW
+                 lda   #0
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 sty   CCPtr
+                 ldy   CCB
+                 lda   CCGen
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 lda   CCStart
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 ldx   #0
+:k               lda   CCKey,x
+                 sta   [zpCC],y
+                 iny
+                 iny
+                 inx
+                 inx
+                 cpx   #44
+                 bcc   :k
+:fine            rts
+
+*-----------------------------------------------------------------------
+* CCDisegna - replay the steps at CCY
+*-----------------------------------------------------------------------
+CCDisegna        lda   CelW
+                 sta   StreamCol            ; as the decoder would leave it
+:step            ldy   CCY
+                 lda   [zpCC],y
+                 bne   :c_e
+                 rts
+:c_e             sta   CCT
+                 and   #$00FF
+                 sta   CCCol
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   CCN
+                 iny
+                 iny
+                 sty   CCY
+                 lda   CCT
+                 cmp   #$0200
+                 bcs   :coppia
+                 ldx   #0                   ; a column on its own: its runs
+:r               lda   [zpCC],y             ; back into list 0
+                 sta   RunEnd,x
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   RunCol,x
+                 iny
+                 iny
+                 inx
+                 inx
+                 dec   CCN
+                 bne   :r
+                 sty   CCY
+                 stz   ListaOff
+                 lda   CCCol
+                 jsr   XdiColonna
+                 sta   SingX
+                 jsr   BlitSingola
+                 bra   :step
+:coppia          lda   CCCol
+                 jsr   XdiColonna
+                 sta   XA
+                 lda   CCCol
+                 inc   a
+                 jsr   XdiColonna
+                 sta   XB
+                 lda   MirrorOn             ; which one is the left pixel,
+                 beq   :b                   ; as PaintCelDue decides it
+                 lda   XA
+                 bra   :px
+:b               lda   XB
+:px              sta   PairX
+                 jsr   CoppiaPrep
+                 bcc   :tratti
+                 lda   CCN                  ; none of its rows shows
+                 asl   a
+                 asl   a
+                 asl   a
+                 clc
+                 adc   CCY
+                 sta   CCY
+                 bra   :step
+:tratti          lda   CCN
+                 bne   :t
+                 brl   :step
+:t               ldy   CCY
+                 lda   [zpCC],y
+                 cmp   RigaLo
+                 bcs   :s1
+                 lda   RigaLo
+:s1              sta   CCS
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 cmp   RigaHi
+                 bcc   :e1
+                 lda   RigaHi
+:e1              sta   CCE
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   ValSx
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   ValDx
+                 iny
+                 iny
+                 sty   CCY
+                 lda   CCE
+                 cmp   CCS
+                 beq   :nx
+                 bcc   :nx
+                 sec
+                 sbc   CCS
+                 sta   ContaR
+                 lda   CCS
+                 clc
+                 adc   CelY
+                 asl   a
+                 sta   RigaIdx
+                 lda   ValSx
+                 cmp   #$FFFF
+                 beq   :dx
+                 lda   ValDx
+                 cmp   #$FFFF
+                 beq   :sx
+                 ora   ValSx
+                 sta   ValPair
+                 jsr   RigheDue
+                 bra   :nx
+:sx              jsr   RigheSx
+                 bra   :nx
+:dx              jsr   RigheDx
+:nx              dec   CCN
+                 bne   :t
+                 brl   :step
+
+*=======================================================================
 * BlitSingola - a column on its own, through the old per-run routines
 *=======================================================================
 BlitSingola      stz   CelRow
@@ -6179,7 +6679,12 @@ BlitSingola      stz   CelRow
 *=======================================================================
 * BlitCoppia - the two lists merged, a byte at a time
 *=======================================================================
-BlitCoppia       lda   PairX
+BlitCoppia       jsr   CoppiaPrep
+                 bcc   CoppiaMerge
+                 rts
+* CoppiaPrep - where the pair lands and which rows of the cel show.
+* Carry set if none of them does. Shared with the cel cache.
+CoppiaPrep       lda   PairX
                  lsr   a
                  clc
                  adc   zpPix                ; the picture at this pair of
@@ -6233,9 +6738,11 @@ BlitCoppia       lda   PairX
                  cmp   RigaLo
                  beq   :vuoto
                  bcs   :c_erighe
-:vuoto           rts
-
-:c_erighe        lda   RigaLo
+:vuoto           sec
+                 rts
+:c_erighe        clc
+                 rts
+CoppiaMerge      lda   RigaLo
                  sta   RigaMrg
                  ldx   ListaSx              ; the two lists stay in the index
                  ldy   ListaDx              ; registers from here on
@@ -17260,42 +17767,9 @@ SetTextColor     and   #$000F
                  asl   a
                  asl   a
                  asl   a
-                 asl   a                    ; *32
-                 tax
-                 ldy   #0
-:cp              lda   EspPal,x
-                 sta   EspTab,y
-                 inx
-                 inx
-                 iny
-                 iny
-                 cpy   #32
-                 bcc   :cp
-                 rts
+                 jmp   BuildEsp             ; a thousand cycles, on a change only
 
-InitEspPal       stz   TxtCol
-:col             jsr   BuildEsp
-                 lda   TxtCol
-                 asl   a
-                 asl   a
-                 asl   a
-                 asl   a
-                 asl   a
-                 tax
-                 ldy   #0
-:cp              lda   EspTab,y
-                 sta   EspPal,x
-                 inx
-                 inx
-                 iny
-                 iny
-                 cpy   #32
-                 bcc   :cp
-                 inc   TxtCol
-                 lda   TxtCol
-                 cmp   #16
-                 bcc   :col
-                 lda   #$FFFF
+InitEspPal       lda   #$FFFF             ; the next colour is a change
                  sta   TxtCol
                  rts
 
@@ -19446,7 +19920,6 @@ Riga8            ds    2
 Conta8           ds    2
 TxtOff           ds    2
 EspTab           ds    32
-EspPal           ds    16*32
 
 VerbId           ds    {16}*2
 VerbX            ds    {16}*2
