@@ -287,6 +287,9 @@ CCIy             =     $6E
 CCV1             =     $70
 CCV2             =     $72
 CCKey            =     $74            ; 44 bytes: address, CelW, CelH, MirrorOn, SolaPrima, CelPal
+FraseOra         =     $A0            ; a game frame went by since the last hover look
+PtoXPrima        =     $A2            ; where the pointer was then
+PtoYPrima        =     $A4
 
 *=======================================================================
 Start            phk
@@ -504,8 +507,16 @@ MainLoop         jsr   Orologio
                  sbc   PassoT               ; the remainder is kept for next,
                  cmp   PassoT               ; but long delays are not made up
                  bcc   :avanzook            ; long
-                 lda   #0
+* A frame that took longer than the game's step leaves the next one due at
+* once, as the original and ScummVM count the wait from the start of the
+* last frame. This used to start the wait over from zero, so at 2.8 MHz a
+* 5.5-tick frame was followed by 4 ticks of idling: 6 frames a second in
+* the kitchen with Edna, where the game asks for 15. Only one frame is
+* ever owed, so a long pause is still not made up in a burst.
+                 lda   PassoT
 :avanzook        sta   TickAcc
+                 lda   #1                   ; a game frame: look under the
+                 sta   FraseOra             ; pointer again this pass
                  jsr   MoveCamera
                  jsr   AnimActors
                  jsr   ActorSounds
@@ -575,7 +586,25 @@ MainLoop         jsr   Orologio
                  jsr   DrawDbg
 :nodbgz          jsr   GuardaVerbo
                  jsr   AggiornaMouseVirt
+* What is under the pointer: once a game frame, as the original asks it,
+* or at once when the pointer moves. Asked on every pass of the loop it was
+* 6% of the time while two characters walked (ObjectAt, 42 times a second
+* for 6 frames).
+                 lda   FraseOra
+                 bne   :frase
+                 lda   PtoX
+                 cmp   PtoXPrima
+                 bne   :frase
+                 lda   PtoY
+                 cmp   PtoYPrima
+                 beq   :nofrase
+:frase           stz   FraseOra
+                 lda   PtoX
+                 sta   PtoXPrima
+                 lda   PtoY
+                 sta   PtoYPrima
                  jsr   FraseSottoPuntatore
+:nofrase         anop
 * Hover is not a panel rebuild: only the verb that goes dark and the one
 * that lights up are rewritten. verbOps still sets VerbsDirty for a
 * full redraw (new names, on/off).
