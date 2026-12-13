@@ -18399,11 +18399,11 @@ MsgFull          asc   'F '
                  dfb   0
 MsgUno           asc   'U '
                  dfb   0
-MsgO1            asc   ' c20='
+MsgO1            asc   ' c20:'
                  dfb   0
-MsgO2            asc   ' p118='
+MsgO2            asc   ' p118:'
                  dfb   0
-MsgO3            asc   ' 131='
+MsgO3            asc   ' 131:'
                  dfb   0
 MsgSn            asc   ' n'
                  dfb   0
@@ -18447,7 +18447,9 @@ MsgAudio         asc   'snd:0 sfx:0 te:0 se:0 n:00'
                  dfb   0
 MsgQuit1         asc   'Quit the game?'
                  dfb   0
-MsgQuit2         asc   'Y = yes     N = no'
+* No '=' in the engine's own text: the game's DOS font keeps the
+* copyright sign in that slot (the game's strings never use '=').
+MsgQuit2         asc   'Y - yes     N - no'
                  dfb   0
 MsgPausa         asc   'Paused  -  SPACE to continue'
                  dfb   0
