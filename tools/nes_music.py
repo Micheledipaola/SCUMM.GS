@@ -196,6 +196,7 @@ class Triangle:
 
 class Noise:
     def __init__(s):
+        s.trig = False
         s.timer = s.freq = s.wavehold = 0
         s.volume = s.envelope = s.vol = 0
         s.envctr, s.env = 1, 0
@@ -211,6 +212,7 @@ class Noise:
             if s.enabled:
                 s.timer = LENGTH_COUNTS[(v >> 3) & 31]
             s.envclk = True
+            s.trig = True                 # a new hit: the envelope starts over
         elif reg == 4:
             s.enabled = v != 0
             if not s.enabled:
@@ -482,7 +484,7 @@ UPLOAD_PAGE = 0xCA                       # pulses and triangle at DOC $CA00-$D..
 KLIST = [1, 2, 3, 5, 8, 13, 24]          # harmonics, fewer for higher notes
 ALIAS_HZ = 6000.0                        # harmonics above this would alias
 GAIN = 0.55                              # all NES channels, against the DOC
-CH_GAIN = [1.0, 1.0, 1.25, 0.55]         # pulse, pulse, triangle, noise: the mixer's weights
+CH_GAIN = [1.0, 1.0, 2.0, 0.55]          # pulse, pulse, triangle, noise: the mixer's weights (triangle up after listening)
 VOLTAB = [150, 122, 100, 82, 67, 55, 45, 37, 30, 25, 20, 16, 13, 11, 8]
 TRI_DUTY = [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,
             7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6, -7, -8]
@@ -508,7 +510,10 @@ def tri_page():
     stepping through the page can show)."""
     out = bytearray()
     for i in range(256):
-        x = i / 256.0
+        # a quarter of a cycle in, so the page starts at the middle going
+        # up: a note starts its oscillator at sample 0, and a triangle that
+        # began at its bottom clicked on every note of the bass line
+        x = (i / 256.0 + 0.25) % 1.0
         v = 4 * x - 1 if x < 0.5 else 3 - 4 * x
         out.append(128 + int(round(64 * v)))
     return bytes(out)
@@ -573,12 +578,65 @@ def vol_bytes(osc, v):
                        osc | ((v & 15) << 4) | (4 << 8))
 
 
+# The drums. The chip's noise is two levels clocked at up to 447 kHz: the
+# DOC can only skip through a table that fast, and the aliasing made the
+# drums harsh. A short hit (the drum kit: period 2 the hat, 12 the snare,
+# 15 the kick) plays instead one of the sampled drums already in DOC RAM
+# (zak_music.wave_block: pages 24, 32, 40 from $8000, 2048 bytes each,
+# ending on a 0 that halts the oscillator). A noise that rings longer than
+# DRUM_MAX_FRAMES (a sound effect in score 70) stays the chip's noise.
+DRUM_PAGE = {1: 24, 2: 32, 3: 40}         # hat, snare, kick
+DRUM_CODE = 3                             # 256 << 3 = 2048
+DRUM_MAX_FRAMES = 40
+DRUM_GAIN = 1.45                          # up a little after listening: the samples decay on their own
+
+
+def drum_of_period(p):
+    if p <= 2:
+        return 1
+    if p >= 14:
+        return 3
+    return 2
+
+
+def drum_hits(frames):
+    """Frame -> drum kind, for the noise hits short enough to be drums."""
+    hits = {}
+    for t, fr in enumerate(frames):
+        c = fr[3]
+        if not c.get('trig'):
+            continue
+        k = t
+        while k < len(frames) and frames[k][3]['level'] > 0:
+            k += 1
+        if k - t <= DRUM_MAX_FRAMES:
+            hits[t] = drum_of_period(int(c['freq']))
+    return hits
+
+
 def channel_events(frames):
     """Frame by frame, what each DOC oscillator is told: (tick, bytes)."""
     out = []
     st = [None] * 4                       # per channel: [wave, fo, volume] while playing
+    hits = drum_hits(frames)
+    drum = False                          # the noise oscillator is playing a drum sample
     for t, fr in enumerate(frames):
+        if t in hits:
+            # a drum hit: the sample starts over and rings out by itself
+            kind = hits[t]
+            lvl = max(f[3]['level'] for f in frames[t:t + 3])
+            vol = min(255, int(round(150.0 * GAIN * DRUM_GAIN * lvl / 15.0)))
+            if vol > 0:
+                fo = max(1, min(65535, doc_fo(Z.DRUM_HZ[kind])))
+                out.append((t, ev(3, 1, 14, note_bytes(DRUM_PAGE[kind], DRUM_CODE, fo))))
+                out.append((t, vol_bytes(3, vol)))
+                st[3] = None
+                drum = True
+        elif drum and fr[3].get('trig'):
+            drum = False                  # a long noise takes the oscillator back
         for x in range(4):
+            if x == 3 and drum:
+                continue
             c = fr[x]
             lvl = c['level']
             if x == 2:

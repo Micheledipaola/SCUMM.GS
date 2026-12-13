@@ -166,13 +166,20 @@ fi
 # Maniac's music, best source first: the NES scores (a ROM in rom/, or the
 # ZMUS made from it earlier), then the Amiga scores (data-amiga), then the
 # game's own PCjr score. MM_MUSIC=amiga skips the NES.
+# The NES scores go through tools/nes_music.py, the model of the NES sound
+# driver on the extra voices. MM_MUSIC=fourvoices uses the conversion of
+# October 30 instead (tools/nes_four_voices.py): the four PCjr voices and
+# sampled drums of Zak's player, plainer but without the chip's envelopes.
+NES_TOOL=nes_music.py
+[ "${MM_MUSIC:-nes}" = "fourvoices" ] && NES_TOOL=nes_four_voices.py
 echo "==> Maniac: music"
 rm -f stage/MM/MUSI stage/MM/MUS0 stage/MM/MUSQ stage/MM/ZMUS
 NES_ROM="${NES_ROM:-$ROOT/rom/Maniac_Mansion_Italy.nes}"
 mkdir -p "$ROOT/music" "$ROOT/cache_nes" "$ROOT/cache_mus"
 [ -f "$ROOT/music/map.txt" ] || printf 'intro 58\namiga50 50\namiga58 58\n' > "$ROOT/music/map.txt"
 if [ "${MM_MUSIC:-nes}" != "amiga" ] && [ -f "$NES_ROM" ]; then
-  python3 "$ROOT/tools/nes_music.py" "$NES_ROM" stage/MM/ZMUS "$SRC" | tail -1
+  echo "    NES scores through tools/$NES_TOOL"
+  python3 "$ROOT/tools/$NES_TOOL" "$NES_ROM" stage/MM/ZMUS "$SRC" | tail -1
   cp stage/MM/ZMUS "$ROOT/cache_nes/ZMUS"
 elif [ "${MM_MUSIC:-nes}" != "amiga" ] && [ -f "$ROOT/cache_nes/ZMUS" ]; then
   cp "$ROOT/cache_nes/ZMUS" stage/MM/ZMUS
