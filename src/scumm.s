@@ -12198,12 +12198,21 @@ NeroRett         lda   BlkW
 * by the next one anywhere in the room. Without it, such an object would
 * simply never appear again, which is a worse bug than a slow frame.
 AggiornaOggetto  lda   RoomH
-                 beq   :fine
-                 lda   ObjNo
+                 bne   :stanza
+                 rts
+:stanza          lda   ObjNo
                  sta   ObjFound
                  jsr   TrovaOggetto
-                 bcs   :tutta
-                 jsr   LeggiObj
+                 bcc   :qui
+* Not in this room: nothing on screen can change. Composing the room again
+* draws this room's objects only, so it showed exactly what was there -
+* and in Maniac's front yard a global script flips objects 547-553 of
+* another room about twice a second, which cost a whole compose, every
+* costume and a full blit each time (a third of the frames while walking).
+                 lda   NoFast
+                 bne   :tutta
+                 rts
+:qui             jsr   LeggiObj
                  bcc   :posso
 :tutta           lda   #1
                  sta   DaComporre
