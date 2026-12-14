@@ -279,6 +279,43 @@ Text is clamped at the last column as well. A glyph written at column 40 lands o
 the next scanline's SHR control bytes and paints red stripes across the panel, so
 `DrawChar` refuses rather than trusting every caller to count.
 
+### Drawing it again, and not drawing it at all
+
+With two characters walking - Edna chasing a kid through Maniac's kitchen -
+the game asks for fifteen frames a second and a 2.8 MHz IIGS gave about five.
+Five changes, each checked the same way: the old path and the new one run
+from the same machine state, and the room picture and its mask are compared
+byte for byte.
+
+- **Objects of other rooms.** A global script in Maniac flips objects of
+  another room about twice a second; each flip recomposed the room, redrew
+  every costume and blitted the whole window, for a picture that could not
+  change. Now nothing happens.
+- **A cel cache.** A walk repeats the same few cels. The first time a cel is
+  drawn, its decoded columns and merged pairs are written down in a bank of
+  their own; the next time they are replayed, and when nothing stands in
+  front and no row is cut off, the stores are inline. About 80% of the cels
+  come from the cache once a room has been walked through.
+- **The room with its objects.** Taking a character off the picture meant
+  putting the bare room back and decoding again every object under him. The
+  room as composed, objects included, is kept in another buffer and the
+  square comes back from there.
+- **The frame that runs late.** The game's wait between frames counts from
+  the start of the last one, as ScummVM counts it; the engine used to start
+  it again from zero after a slow frame, and idled four ticks for nothing.
+- **Small ones.** The lookup of what is under the pointer once a frame
+  instead of every pass of the loop; no multiply and divide for a walk-box
+  side that does not slope.
+
+In the kitchen the frames now follow one another; the heaviest one, the
+camera moving with two characters on screen, went from about 11.6 ticks to
+9.5. What is left is mostly the window copied to the screen when the camera
+moves, and the stores of the costumes themselves.
+
+A cutscene now also freezes the other scripts until its end, as ScummVM's
+does: the chase went on during the lab scene, Edna caught the kid there, and
+the scene was still talking while he sat in the dungeon.
+
 ## The tools
 
 Everything under `tools/` is Python, and none of it runs on the IIGS — it exists to

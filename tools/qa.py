@@ -39,7 +39,7 @@ def slots():
         o, l, pr, rs, lt, lo = struct.unpack('<IIBBHI', d[6 + i * 16:6 + i * 16 + 16])
         if l:
             out[str(i)] = hashlib.md5(d[o:o + l] + bytes([pr, rs])).hexdigest()
-    waves = hashlib.md5(d[2054:2054 + 76 * 256]).hexdigest()
+    waves = hashlib.md5(d[2054:2054 + 78 * 256]).hexdigest()    # ZMPAGES: 48 PCjr/drum pages + 30 GM timbres
     out['waves'] = waves
     return out
 
