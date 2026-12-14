@@ -298,6 +298,9 @@ ObjOn            =     $B6            ; zpObj has its block
 ObjValido        =     $B8            ; zpObj matches the room as composed
 ObjUsato         =     $BA            ; this rectangle came back from zpObj
 PixPulito        =     $BC            ; zpPix holds a freshly decoded room, nobody drawn on it
+SlotFrz          =     $BE            ; SLOTS words: how many cutscenes froze this script
+FrzLiv           =     $E6            ; cutscenes open that froze the others
+Sciolti          =     $E8            ; RunScripts: live scripts not frozen, this pass
 
 *=======================================================================
 Start            phk
@@ -7632,7 +7635,8 @@ CelRunMask       lda   CelRow
 *=======================================================================
 * ResetVM - variables to zero, no script alive
 *=======================================================================
-ResetVM          lda   #$FFFF               ; no room's mask is cached yet
+ResetVM          jsr   Disgela
+                 lda   #$FFFF               ; no room's mask is cached yet
                  sta   Masc0Room
                  ldx   #0
                  lda   #0
@@ -7790,6 +7794,7 @@ StartScript      sta   ScrNo
                  sta   SlotNum,x
                  lda   #VIVO
                  sta   SlotStat,x
+                 stz   SlotFrz,x            ; born now: no scene froze it
                  lda   #DA_POOL
                  sta   SlotWhere,x
                  lda   PoolOff
@@ -8020,12 +8025,16 @@ SpegniMsg        jsr   SmettiParlare
 * RunScripts - one pass over every live slot
 *=======================================================================
 RunScripts       stz   Alive
+                 stz   Sciolti
                  ldx   #0
                  stx   SlotIdx2
 :lp              ldx   SlotIdx2
                  lda   SlotStat,x
                  beq   :prossimo
                  inc   Alive
+                 lda   SlotFrz,x            ; frozen by a cutscene: it neither
+                 bne   :prossimo            ; runs nor counts its delay down
+                 inc   Sciolti
 
                  lda   SlotDelLo,x
                  ora   SlotDelHi,x
@@ -8052,6 +8061,60 @@ RunScripts       stz   Alive
                  adc   #2
                  sta   SlotIdx2
                  cmp   #SLOTS*2
+                 bcc   :lp
+* Nobody left to run and somebody frozen: the script that opened the scene
+* was stopped before its endCutscene (an ESC that kills it, say). Thaw them
+* all rather than leave the game standing still for ever.
+                 lda   Sciolti
+                 bne   :fine
+                 lda   FrzLiv
+                 beq   :fine
+                 jmp   Disgela
+:fine            rts
+
+*=======================================================================
+* Congela / Scongela / Disgela - a cutscene freezes the other scripts
+*=======================================================================
+* ScummVM's cutscene (V2: setUserState with the freeze bit) freezes every
+* script but the one running it, and endCutscene thaws them; a frozen
+* script neither runs nor counts its delay down. The comments here said
+* so, the code did not: Edna's chase (script 36) went on during the lab
+* scene in Maniac, caught the kid, and the scene was still talking while
+* he sat in the dungeon. Counted per script, as ScummVM does, so scenes
+* inside scenes come undone in order.
+*=======================================================================
+Congela          inc   FrzLiv
+                 ldx   #0
+:lp              lda   SlotStat,x
+                 beq   :nx
+                 cpx   CurSlot
+                 beq   :nx
+                 inc   SlotFrz,x
+:nx              inx
+                 inx
+                 cpx   #SLOTS*2
+                 bcc   :lp
+                 rts
+
+Scongela         lda   FrzLiv
+                 beq   :fine
+                 dec   FrzLiv
+                 ldx   #0
+:lp              lda   SlotFrz,x
+                 beq   :nx
+                 dec   SlotFrz,x
+:nx              inx
+                 inx
+                 cpx   #SLOTS*2
+                 bcc   :lp
+:fine            rts
+
+Disgela          stz   FrzLiv
+                 ldx   #0
+:lp              stz   SlotFrz,x
+                 inx
+                 inx
+                 cpx   #SLOTS*2
                  bcc   :lp
                  rts
 
@@ -10573,10 +10636,12 @@ hCutscene        lda   IsZak
                  lda   #SCR_SENT
                  jsr   FermaScript
                  jsr   ResetSentence
+                 jsr   Congela
                  stz   Esito
                  rts
 
-hEndCut          lda   IsZak
+hEndCut          jsr   Scongela
+                 lda   IsZak
                  beq   :gia
                  lda   CutLiv
                  beq   :gia
@@ -12636,6 +12701,7 @@ RunObjScript     lda   ObjFound
                  tax
                  lda   #VIVO
                  sta   SlotStat,x
+                 stz   SlotFrz,x
                  lda   ObjDove              ; in the room or already in hand
                  beq   :dallastanza
                  lda   #DA_MANO
@@ -19611,7 +19677,8 @@ RiattivaScript   ldx   CurSlot              ; what the file left in my slot
 *=======================================================================
 * SpegniAltri - stop every script except the one running
 *=======================================================================
-SpegniAltri      ldx   #0
+SpegniAltri      jsr   Disgela              ; what comes off the disk is not frozen
+                 ldx   #0
 :lp              cpx   CurSlot
                  beq   :avanti
                  lda   #MORTO

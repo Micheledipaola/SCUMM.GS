@@ -580,6 +580,16 @@ def dec_dp(c):
     _incdec_mem(c, c.a_dp(), -1)
 
 
+@istr(0xF6)
+def inc_dpx(c):
+    _incdec_mem(c, c.a_dpx(), 1)
+
+
+@istr(0xD6)
+def dec_dpx(c):
+    _incdec_mem(c, c.a_dpx(), -1)
+
+
 def _adc(c, v):
     bit16 = c.m16
     mask = 0xFFFF if bit16 else 0xFF
