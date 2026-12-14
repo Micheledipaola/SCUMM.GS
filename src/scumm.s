@@ -291,6 +291,13 @@ FraseOra         =     $A0            ; a game frame went by since the last hove
 PtoXPrima        =     $A2            ; where the pointer was then
 PtoYPrima        =     $A4
 zpOI             =     $A6            ; the objects' starting states (ObjInit), a block of its own
+zpSrcR           =     $AA            ; RettCopia: from
+zpDstR           =     $AE            ; RettCopia: to
+zpObj            =     $B2            ; the room with its objects and no characters (ObjFoto)
+ObjOn            =     $B6            ; zpObj has its block
+ObjValido        =     $B8            ; zpObj matches the room as composed
+ObjUsato         =     $BA            ; this rectangle came back from zpObj
+PixPulito        =     $BC            ; zpPix holds a freshly decoded room, nobody drawn on it
 
 *=======================================================================
 Start            phk
@@ -345,6 +352,9 @@ Start            phk
                  sta   GameDP
                  tcd
                  stz   CCOn                 ; the page is not cleared: no cel cache yet
+                 stz   ObjOn
+                 stz   ObjValido
+                 stz   ObjUsato
 
 * 640 for the Standard File dialog, like the Finder; the game switches
 * to 320 once a folder has been chosen (Avvia320).
@@ -484,6 +494,7 @@ Start            phk
                  sta   UserIface
 
                  jsr   CCAlloca             ; last: what is left, if anything
+                 jsr   ObjAlloca
                  lda   #1                   ; the boot script
                  jsr   StartScript
 
@@ -6773,6 +6784,130 @@ CCVeloce         lda   CelY
 :fine            rts
 
 *=======================================================================
+* zpObj - the room with its objects and no characters
+*=======================================================================
+* Taking a character off the picture used to mean putting the bare room
+* back under him (PuliscoRett, from zpBg) and then drawing again, from
+* their compressed images, every object that square touches
+* (RidisegnaRett): in the kitchen with Edna that was the door, the
+* cupboards, the table, every frame. The objects only change when a
+* script changes one, so the room as composed is kept in a buffer of its
+* own and a character's square comes straight back from there.
+*
+* zpObj is taken when the room is composed (ObjFoto), before the
+* characters go on, and follows every object that changes (AggiornaOggetto
+* calls SalvaRettObj on the square it has just put back). It is only
+* trusted when the picture it was taken from was clean: Zak's compose
+* starts from zpBg, Maniac's draws its objects on the picture as it is,
+* which is clean only right after a room is decoded (PixPulito) or in the
+* dark. Otherwise ObjValido stays at zero and the old way is used until
+* the next room. NoFast=1 always takes the old way.
+*=======================================================================
+ObjAlloca        stz   ObjOn
+                 stz   ObjValido
+                 PushLong #PIXSIZE
+                 PushWord #$C010
+                 jsr   GetBlock
+                 bcs   :fine                ; no room: everything as before
+                 lda   BlockLo
+                 sta   zpObj
+                 lda   BlockHi
+                 sta   zpObj+2
+                 lda   #1
+                 sta   ObjOn
+:fine            rts
+
+* ObjFoto - the end of a compose, before the characters. zpObj is built
+* on its own, not copied from zpPix: Maniac draws its objects onto the
+* picture as it stands, and right after a room is loaded the characters are
+* already on it - a copy took them along, and taking a character off
+* brought his ghost back. So: the bare room (zpBg), and the objects drawn
+* onto it by DrawObjects itself, with zpPix pointed at zpObj meanwhile
+* (it stamps the same masks a second time, which changes nothing).
+* In the dark nothing is needed: a square goes back black (NeroRett).
+ObjFoto          stz   ObjValido
+                 lda   ObjOn
+                 beq   :fine
+                 lda   BuioStato
+                 beq   :valido
+                 lda   #0
+                 sta   DstX
+                 sta   DstY
+                 lda   RoomW
+                 sta   BlkW
+                 lda   RoomH
+                 sta   BlkH
+                 lda   zpBg
+                 sta   zpSrcR
+                 lda   zpBg+2
+                 sta   zpSrcR+2
+                 lda   zpObj
+                 sta   zpDstR
+                 lda   zpObj+2
+                 sta   zpDstR+2
+                 jsr   RettCopia
+                 jsr   ScambiaPixObj
+                 jsr   DrawObjects
+                 jsr   ScambiaPixObj
+:valido          lda   #1
+                 sta   ObjValido
+:fine            rts
+
+ScambiaPixObj    lda   zpPix
+                 ldx   zpObj
+                 sta   zpObj
+                 stx   zpPix
+                 lda   zpPix+2
+                 ldx   zpObj+2
+                 sta   zpObj+2
+                 stx   zpPix+2
+                 rts
+
+* SalvaRettObj - an object changed: its square, as just put back, into zpObj
+SalvaRettObj     lda   ObjValido
+                 beq   :fine
+                 lda   zpPix
+                 sta   zpSrcR
+                 lda   zpPix+2
+                 sta   zpSrcR+2
+                 lda   zpObj
+                 sta   zpDstR
+                 lda   zpObj+2
+                 sta   zpDstR+2
+                 jmp   RettCopia
+:fine            rts
+
+* CancRett - a character's old square back: from zpObj when it can be
+* trusted (ObjUsato says so, and RidisSeServe then has nothing to do),
+* otherwise the bare room as before
+CancRett         stz   ObjUsato
+                 lda   ObjValido
+                 beq   :vecchio
+                 lda   NoFast
+                 bne   :vecchio
+                 lda   #1
+                 sta   ObjUsato
+                 lda   Vars+VO_LIGHTS
+                 and   #6
+                 bne   :luce
+                 jmp   NeroRett
+:luce            lda   zpObj
+                 sta   zpSrcR
+                 lda   zpObj+2
+                 sta   zpSrcR+2
+                 lda   zpPix
+                 sta   zpDstR
+                 lda   zpPix+2
+                 sta   zpDstR+2
+                 jmp   RettCopia
+:vecchio         jmp   PuliscoRett
+
+RidisSeServe     lda   ObjUsato
+                 beq   :fai
+                 rts
+:fai             jmp   RidisegnaRett
+
+*=======================================================================
 * BlitSingola - a column on its own, through the old per-run routines
 *=======================================================================
 BlitSingola      stz   CelRow
@@ -9964,7 +10099,7 @@ RidisegnaAttori  rep   #$30
                  beq   :pross1
                  jsr   ScatolaVecchia
                  bcs   :pross1
-                 jsr   PuliscoRett
+                 jsr   CancRett
                  lda   DstX
                  sta   AggX
                  lda   DstY
@@ -9977,7 +10112,7 @@ RidisegnaAttori  rep   #$30
                  clc
                  adc   BlkH
                  sta   AggB
-                 jsr   RidisegnaRett
+                 jsr   RidisSeServe
 
 * RidisegnaRett has just put back the objects that touched the piece,
 * and for each one it left its own box in DstX/BlkW: marking that would
@@ -10204,7 +10339,7 @@ CancellaAttore   lda   ActVis,x
 :c_e             jsr   ScatolaVecchia
                  bcc   :c_ebox
                  rts
-:c_ebox          jsr   PuliscoRett
+:c_ebox          jsr   CancRett
                  lda   DstX
                  sta   AggX
                  lda   DstY
@@ -10217,7 +10352,7 @@ CancellaAttore   lda   ActVis,x
                  clc
                  adc   BlkH
                  sta   AggB
-                 jsr   RidisegnaRett
+                 jsr   RidisSeServe
 * Whoever else stands in that box has just been rubbed out along with
 * him, so he has to be put back: the same marking the object path does
 * after it cleans a square. Without it the character left behind keeps
@@ -12744,19 +12879,29 @@ PuliscoRett      lda   Vars+VO_LIGHTS
                  and   #6
                  bne   :luce
                  jmp   NeroRett
-:luce            lda   BlkW
+:luce            lda   zpBg
+                 sta   zpSrcR
+                 lda   zpBg+2
+                 sta   zpSrcR+2
+                 lda   zpPix
+                 sta   zpDstR
+                 lda   zpPix+2
+                 sta   zpDstR+2
+* RettCopia - the rectangle DstX/DstY/BlkW/BlkH from [zpSrcR] to [zpDstR],
+* two buffers laid out like the room
+RettCopia        lda   BlkW
                  lsr   a
                  sta   TmpW2                ; bytes to copy per row
                  beq   :fine
                  dec   a
                  sta   MvnC
-                 lda   zpBg
+                 lda   zpSrcR
                  sta   MvnPtrS
-                 lda   zpPix
+                 lda   zpDstR
                  sta   MvnPtrD
-                 lda   zpBg+2
+                 lda   zpSrcR+2
                  sta   MvnSrcB
-                 lda   zpPix+2
+                 lda   zpDstR+2
                  sta   MvnDstB
                  lda   DstX
                  lsr   a
@@ -12786,8 +12931,8 @@ PuliscoRett      lda   Vars+VO_LIGHTS
 
 :lento           ldy   MvnS
                  ldx   #0
-:pix             lda   [zpBg],y
-                 sta   [zpPix],y
+:pix             lda   [zpSrcR],y
+                 sta   [zpDstR],y
                  iny
                  iny
                  inx
@@ -12915,6 +13060,7 @@ AggiornaOggetto  lda   RoomH
                  sec
                  sbc   AggY
                  sta   BlkH
+                 jsr   SalvaRettObj         ; the object changed: zpObj follows
                  jsr   SegnaRett
 :fine            rts
 
@@ -16701,7 +16847,10 @@ EseguiUscita     ldy   #$18
 * object in the room, and ConfineImmagini scans every object in turn:
 * redrawing one rectangle was quadratic in the number of objects, and in
 * the aliens' room that scan was most of the frame.
-DecodeRoom       jsr   ConfineImmagini
+DecodeRoom       lda   #1                   ; nobody drawn on it yet, and
+                 sta   PixPulito            ; zpObj is the old room's
+                 stz   ObjValido
+                 jsr   ConfineImmagini
                  ldy   #4
                  lda   [zpRaw],y
                  sta   RoomW
@@ -17067,7 +17216,8 @@ ComponiStanza    stz   DaComporre
                  sta   CopyLen
                  jsr   CopiaBgPix
 :ogg             jsr   DrawObjects
-:attori          jsr   DrawActors
+:attori          jsr   ObjFoto
+                 jsr   DrawActors
                  rts
 
 *=======================================================================
