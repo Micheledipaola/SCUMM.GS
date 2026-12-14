@@ -230,8 +230,17 @@ if [ "$restored" -gt 0 ]; then
   echo "==> restore $restored save(s) onto the new disk"
 fi
 
-echo "SCUMM=Type(B3),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)" \
-  > stage/_FileInformation.txt
+# Which build this is: date and time, the commit, and a + when the sources
+# differ from it. It names a copy of the image (build/SCUMM-<id>.2mg) and
+# goes on the disk as a text file, BUILD, so a disk renamed later still says.
+BUILD_ID="$(date +%Y%m%d-%H%M)-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+git -C "$ROOT" diff --quiet HEAD -- src tools build_scumm.sh 2>/dev/null || BUILD_ID="$BUILD_ID+"
+echo "==> build $BUILD_ID"
+printf 'SCUMM.GS build %s\r' "$BUILD_ID" > stage/BUILD
+{
+  echo "SCUMM=Type(B3),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
+  echo "BUILD=Type(04),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
+} > stage/_FileInformation.txt
 for f in stage/MM/L??.LFL stage/MM/SFX* stage/MM/MUS* stage/MM/ZMUS stage/MM/SAVE[0-9]; do
   [ -f "$f" ] || continue
   echo "$(basename "$f")=Type(06),AuxType(0000),VersionCreate(70),MinVersion(BE),Access(E3)"
@@ -255,5 +264,8 @@ else
   python3 tools/make_2mg.py "$DISK" stage
 fi
 
+cp "$DISK" "build/SCUMM-$BUILD_ID.2mg"
+
 echo
 echo "Done: $DISK"
+echo "      build/SCUMM-$BUILD_ID.2mg"
