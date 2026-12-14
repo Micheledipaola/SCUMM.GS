@@ -290,6 +290,7 @@ CCKey            =     $74            ; 44 bytes: address, CelW, CelH, MirrorOn,
 FraseOra         =     $A0            ; a game frame went by since the last hover look
 PtoXPrima        =     $A2            ; where the pointer was then
 PtoYPrima        =     $A4
+zpOI             =     $A6            ; the objects' starting states (ObjInit), a block of its own
 
 *=======================================================================
 Start            phk
@@ -381,6 +382,14 @@ Start            phk
                  sta   zpRaw
                  lda   BlockHi
                  sta   zpRaw+2
+                 PushLong #800              ; ObjInit: out of the program bank
+                 PushWord #$C010
+                 jsr   GetBlock
+                 bcs   :nomem0
+                 lda   BlockLo
+                 sta   zpOI
+                 lda   BlockHi
+                 sta   zpOI+2
 
                  PushLong #RESSIZE
                  PushWord #$C010
@@ -1562,7 +1571,10 @@ LoadIndex        stz   FileNo
                  ldx   #0
                  lda   #0
 :azzera          sta   ObjFlag,x
-                 sta   ObjInit,x
+                 phy
+                 txy
+                 sta   [zpOI],y
+                 ply
                  inx
                  inx
                  cpx   #MAXOBJ
@@ -1572,7 +1584,10 @@ LoadIndex        stz   FileNo
                  mx    %10
 :obj             lda   [zpRaw],y
                  sta   ObjFlag,x
-                 sta   ObjInit,x
+                 phy
+                 txy
+                 sta   [zpOI],y
+                 ply
                  iny
                  inx
                  cpx   NumObj
@@ -6608,7 +6623,16 @@ CCDisegna        lda   CelW
                  sta   CCY
                  bra   :step
 :tratti          lda   CCN
+                 bne   :c_etratti
+                 brl   :step
+:c_etratti       lda   PairBits             ; nothing in front of him and no
+                 bne   :t                   ; row cut off: the short way
+                 lda   RigaLo
                  bne   :t
+                 lda   RigaHi
+                 cmp   CelH
+                 bne   :t
+                 jsr   CCVeloce
                  brl   :step
 :t               ldy   CCY
                  lda   [zpCC],y
@@ -6662,6 +6686,91 @@ CCDisegna        lda   CelW
 :nx              dec   CCN
                  bne   :t
                  brl   :step
+
+
+*-----------------------------------------------------------------------
+* CCVeloce - a pair's stretches when no mask covers it and no row is cut
+* off: the rows straight from the cache, the stores inline. CCN of them
+* at CCY.
+*-----------------------------------------------------------------------
+CCVeloce         lda   CelY
+                 asl   a
+                 sta   CCS                  ; the cel's first row, doubled
+:t               ldy   CCY
+                 lda   [zpCC],y
+                 asl   a
+                 clc
+                 adc   CCS
+                 tax
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 asl   a
+                 clc
+                 adc   CCS
+                 sta   FineIdx
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   ValSx
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   ValDx
+                 iny
+                 iny
+                 sty   CCY
+                 cpx   FineIdx
+                 beq   :nx
+                 lda   ValSx
+                 cmp   #$FFFF
+                 beq   :dx
+                 lda   ValDx
+                 cmp   #$FFFF
+                 beq   :sx
+                 ora   ValSx
+                 sep   #$20
+                 mx    %10
+:l2              ldy   RowOff,x
+                 sta   [zpCel],y
+                 inx
+                 inx
+                 cpx   FineIdx
+                 bne   :l2
+                 rep   #$20
+                 mx    %00
+                 bra   :nx
+:sx              sep   #$20
+                 mx    %10
+:l3              ldy   RowOff,x
+                 lda   [zpCel],y
+                 and   #$0F
+                 ora   ValSx
+                 sta   [zpCel],y
+                 inx
+                 inx
+                 cpx   FineIdx
+                 bne   :l3
+                 rep   #$20
+                 mx    %00
+                 bra   :nx
+:dx              sep   #$20
+                 mx    %10
+:l4              ldy   RowOff,x
+                 lda   [zpCel],y
+                 and   #$F0
+                 ora   ValDx
+                 sta   [zpCel],y
+                 inx
+                 inx
+                 cpx   FineIdx
+                 bne   :l4
+                 rep   #$20
+                 mx    %00
+:nx              dec   CCN
+                 beq   :fine
+                 brl   :t
+:fine            rts
 
 *=======================================================================
 * BlitSingola - a column on its own, through the old per-run routines
@@ -7439,7 +7548,8 @@ ResetVM          lda   #$FFFF               ; no room's mask is cached yet
                  stz   CostNext
 
                  ldx   #0
-:obj             lda   ObjInit,x
+:obj             txy
+                 lda   [zpOI],y
                  sta   ObjFlag,x
                  inx
                  inx
@@ -8815,7 +8925,10 @@ LatiACasella     lda   BoxLy                ; how tall it is
 * ScorriLato - A = how far the side slopes. Returns the part covered.
 *=======================================================================
 * That is, A times BoxDd divided by BoxDy, keeping the sign.
-ScorriLato       sta   BoxTmp
+ScorriLato       cmp   #0                   ; a side that does not slope (most
+                 bne   :pende               ; of them): no multiply, no divide
+                 rts
+:pende           sta   BoxTmp
                  bpl   :positivo
                  eor   #$FFFF               ; make it positive and
                  inc   a                    ; remember the sign
@@ -20217,7 +20330,6 @@ MskData          ds    2
 Vars             ds    {256}*2
 BitVars          ds    512
 ObjFlag          ds    {800}
-ObjInit          ds    {800}
 ScrRoom          ds    {256}
 ScrOffs          ds    {256}*2
 CosRoom          ds    {64}
