@@ -220,6 +220,17 @@ into the aliens' room.
 
 ## What a frame costs
 
+The speed work, in short (each part has its own section):
+
+- the room recomposed only where something changed, its mask kept decoded
+  (below);
+- costumes drawn two columns at a time
+  (*Drawing a costume two columns at a time*);
+- the window sent to the screen through the stack
+  (*Shadowing, and the window through the stack*);
+- a cache of drawn cels, the room kept with its objects, nothing redrawn for
+  other rooms (*Drawing it again, and not drawing it at all*).
+
 Composing a room means putting the decoded background back, drawing every lit
 object on top of it, rebuilding the mask plane, and then drawing the characters.
 It is what has to happen when the room changes or the lights do. It was also
@@ -289,23 +300,18 @@ the next scanline's SHR control bytes and paints red stripes across the panel, s
 
 With two characters walking - Edna chasing a kid through Maniac's kitchen -
 the game asks for fifteen frames a second and a 2.8 MHz IIGS gave about five.
-Five changes, each checked the same way: the old path and the new one run
-from the same machine state, and the room picture and its mask are compared
-byte for byte.
+The heaviest frame is the one where the camera moves: the whole window goes
+to the screen again and both characters are taken off and drawn back. It
+went from about 11.6 ticks to 7.5 (one tick is a sixtieth of a second).
+
+What changed, in the order it was done.
+
+**Not drawing at all**
 
 - **Objects of other rooms.** A global script in Maniac flips objects of
   another room about twice a second; each flip recomposed the room, redrew
   every costume and blitted the whole window, for a picture that could not
   change. Now nothing happens.
-- **A cel cache.** A walk repeats the same few cels. The first time a cel is
-  drawn, its decoded columns and merged pairs are written down in a bank of
-  their own; the next time they are replayed, and when nothing stands in
-  front and no row is cut off, the stores are inline. About 80% of the cels
-  come from the cache once a room has been walked through.
-- **The room with its objects.** Taking a character off the picture meant
-  putting the bare room back and decoding again every object under him. The
-  room as composed, objects included, is kept in another buffer and the
-  square comes back from there.
 - **The frame that runs late.** The game's wait between frames counts from
   the start of the last one, as ScummVM counts it; the engine used to start
   it again from zero after a slow frame, and idled four ticks for nothing.
@@ -313,29 +319,71 @@ byte for byte.
   instead of every pass of the loop; no multiply and divide for a walk-box
   side that does not slope.
 
-In the kitchen the frames now follow one another; the heaviest one, the
-camera moving with two characters on screen, went from about 11.6 ticks to
-9.5. What is left is mostly the window copied to the screen when the camera
-moves, and the stores of the costumes themselves.
+**Characters: the cel cache**
 
-Then three more, measured the same way:
+A walk repeats the same few cels. The first time a cel is drawn, its decoded
+columns and merged pairs (see the section above) are written down in a bank
+of their own; the next time they are replayed without touching the costume
+file. When nothing stands in front and no row is cut off, `CCVeloce` stores
+them inline. Three refinements came after measuring it:
 
-- **The window through the stack** (see *The screen*): a camera step went
-  from 5.7 to 3.4 ticks in KEGS.
-- **Two cels a bucket.** The cel cache hashed a cel by its address and width
-  only, so the same cel drawn two ways, or two cels that hashed alike, threw
-  each other out every frame: 56 of 64 misses in the chase were that. Each
-  bucket now has a second place, the newcomer pushes the old one into it, and
-  the chase misses each cel once, the first time (23 misses in 452 cels).
-- **Putting the room back under a character.** The three room buffers are
-  whole banks, so a rectangle between them is one block move a row with
-  nothing to check, instead of a call that checked banks and bounds on every
-  row of a dozen bytes.
+- **Two cels a bucket.** The cache hashed a cel by its address and width
+  only, so the same cel drawn two ways (mirrored, another palette), or two
+  cels that hashed alike, threw each other out every frame: 56 of 64 misses
+  in the chase were that. Each bucket now has a second place and the
+  newcomer pushes the old one into it. The chase misses each cel once, the
+  first time: 23 misses in 452 cels, where it was 64 in 438.
+- **Stretches stored ready to draw.** A stretch is a run of rows where both
+  pixels of a byte keep their colours. They are short - 2.4 rows on average,
+  and two in three are a single row - so the work done per stretch mattered
+  more than the stores. Each one is now kept as its first and end row already
+  doubled for `RowOff`, the byte already combined, and which pixels it
+  covers. `CCVeloce` went from about 93,000 to 76,000 cycles in the heavy
+  frame.
+- The cache is emptied only when a costume is loaded, not on every resource.
 
-The heaviest frame of the chase went from 9.2 to 7.7 ticks in the emulator,
-which counts screen writes as fast. To make room for all this, the carried
-objects' descriptions (7.5 KB) moved out of the program bank into a block of
-their own; the saved games are written exactly as before.
+**Taking a character off the picture**
+
+- **The room with its objects.** Taking a character off meant putting the
+  bare room back and decoding again every object under him. The room as
+  composed, objects included, is kept in another buffer (`zpObj`) and the
+  square comes back from there.
+- **One block move a row.** The three room buffers - the picture, the bare
+  room and the room with its objects - are whole banks, so a rectangle
+  between them is one `MVN` a row with nothing to check (`RettBanchi`). The
+  old call checked banks and bounds on every row of a dozen bytes and cost
+  more than the bytes.
+
+**The screen**
+
+- **The window through the stack** (see *The screen* above): a camera step
+  went from 5.7 to 3.4 ticks, measured in KEGS, which counts the 1 MHz writes.
+
+**Room for it**
+
+The program bank is 64 KB and was down to its last ten bytes. The carried
+objects' descriptions (7.5 KB) and the objects' starting states moved into
+blocks of their own; the saved games are written byte for byte as before
+(checked by loading one and saving it again).
+
+**How each one was checked**
+
+Every fast path has a switch: `NoFast=1` turns off the cel cache, `zpObj`,
+the rectangle move and the skipped compose of other rooms' objects, and
+`regress.py` patches `SlamGen` so the window goes with `MVN`. `regress.py`
+then runs the same story twice on the emulated IIGS, once with the switches
+off and once as built, and compares the screen every fifty passes of the
+main loop: Maniac's intro and Zak's opening come out identical frame by
+frame. The cache was also checked cel by cel (673 in the kitchen, 2,616 in
+Zak) and `zpObj` rectangle by rectangle.
+
+**Where the time goes now**
+
+In the heavy frame of the chase, as the emulator counts it: a quarter drawing
+the characters from the cache, a sixth sending the window to the screen,
+a tenth putting the room back under the characters. The rest is spread over
+a dozen routines of 2-4% each. On the machine the screen weighs more than
+the emulator says, because every byte written there waits for the 1 MHz bus.
 
 A cutscene now also freezes the other scripts until its end, as ScummVM's
 does: the chase went on during the lab scene, Edna caught the kid there, and
