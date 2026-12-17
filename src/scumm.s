@@ -6540,8 +6540,9 @@ CCRecPair        lda   CCRec
                  sta   CCIy
 :lp              lda   CCS
                  cmp   CelH
-                 bcs   :fatto
-                 ldx   CCIx
+                 bcc   :ancora
+                 brl   :fatto
+:ancora          ldx   CCIx
                  lda   RunEnd,x
                  ldx   CCIy
                  cmp   RunEnd,x
@@ -6563,19 +6564,34 @@ CCRecPair        lda   CCRec
                  and   CCV1
                  cmp   #$FFFF
                  beq   :salta               ; both sides transparent
-                 lda   CCS
+                 lda   CCS                  ; rows doubled, as RowOff counts
+                 asl   a
                  sta   [zpCC],y
                  iny
                  iny
                  lda   CCE
+                 asl   a
                  sta   [zpCC],y
                  iny
                  iny
-                 lda   CCV1
-                 sta   [zpCC],y
-                 iny
-                 iny
+                 lda   CCV1                 ; then the byte to store and how:
+                 cmp   #$FFFF               ; 0 both pixels, 2 the left one,
+                 beq   :solodx              ; 4 the right one
                  lda   CCV2
+                 cmp   #$FFFF
+                 beq   :solosx
+                 ora   CCV1
+                 ldx   #0
+                 bra   :scrivi
+:solosx          lda   CCV1
+                 ldx   #2
+                 bra   :scrivi
+:solodx          lda   CCV2
+                 ldx   #4
+:scrivi          sta   [zpCC],y
+                 iny
+                 iny
+                 txa
                  sta   [zpCC],y
                  iny
                  iny
@@ -6590,11 +6606,12 @@ CCRecPair        lda   CCRec
                  stx   CCIx
 :n1              ldx   CCIy
                  cmp   RunEnd,x
-                 bne   :lp
-                 inx
+                 beq   :n2
+                 brl   :lp
+:n2              inx
                  inx
                  stx   CCIy
-                 bra   :lp
+                 brl   :lp
 :fatto           sty   CCW
                  lda   CCT
                  ldy   CCN
@@ -6712,6 +6729,7 @@ CCDisegna        lda   CelW
                  brl   :step
 :t               ldy   CCY
                  lda   [zpCC],y
+                 lsr   a
                  cmp   RigaLo
                  bcs   :s1
                  lda   RigaLo
@@ -6719,21 +6737,40 @@ CCDisegna        lda   CelW
                  iny
                  iny
                  lda   [zpCC],y
+                 lsr   a
                  cmp   RigaHi
                  bcc   :e1
                  lda   RigaHi
 :e1              sta   CCE
                  iny
                  iny
-                 lda   [zpCC],y
-                 sta   ValSx
+                 lda   [zpCC],y             ; the byte and how (CCRecPair)
+                 sta   ValPair
                  iny
                  iny
                  lda   [zpCC],y
-                 sta   ValDx
                  iny
                  iny
                  sty   CCY
+                 ldx   #$FFFF
+                 stx   ValSx
+                 stx   ValDx
+                 cmp   #2
+                 bcc   :dueval
+                 beq   :unsx
+                 lda   ValPair
+                 sta   ValDx
+                 bra   :valok
+:unsx            lda   ValPair
+                 sta   ValSx
+                 bra   :valok
+:dueval          lda   ValPair
+                 and   #$00F0
+                 sta   ValSx
+                 lda   ValPair
+                 and   #$000F
+                 sta   ValDx
+:valok
                  lda   CCE
                  cmp   CCS
                  beq   :nx
@@ -6760,8 +6797,9 @@ CCDisegna        lda   CelW
                  bra   :nx
 :dx              jsr   RigheDx
 :nx              dec   CCN
-                 bne   :t
-                 brl   :step
+                 beq   :passo
+                 brl   :t
+:passo           brl   :step
 
 
 *-----------------------------------------------------------------------
@@ -6772,75 +6810,66 @@ CCDisegna        lda   CelW
 CCVeloce         lda   CelY
                  asl   a
                  sta   CCS                  ; the cel's first row, doubled
-:t               ldy   CCY
-                 lda   [zpCC],y
-                 asl   a
+:t               ldy   CCY                  ; a stretch: first and end row
+                 lda   [zpCC],y             ; doubled, the byte, how
                  clc
                  adc   CCS
                  tax
                  iny
                  iny
                  lda   [zpCC],y
-                 asl   a
-                 clc
                  adc   CCS
-                 sta   FineIdx
+                 sta   CCE
                  iny
                  iny
                  lda   [zpCC],y
-                 sta   ValSx
+                 sta   CCV1
                  iny
                  iny
                  lda   [zpCC],y
-                 sta   ValDx
                  iny
                  iny
                  sty   CCY
-                 cpx   FineIdx
-                 beq   :nx
-                 lda   ValSx
-                 cmp   #$FFFF
-                 beq   :dx
-                 lda   ValDx
-                 cmp   #$FFFF
+                 cmp   #2
+                 bcc   :due
                  beq   :sx
-                 ora   ValSx
+                 sep   #$20                 ; the right pixel
+                 mx    %10
+:l4              ldy   RowOff,x
+                 lda   [zpCel],y
+                 and   #$F0
+                 ora   CCV1
+                 sta   [zpCel],y
+                 inx
+                 inx
+                 cpx   CCE
+                 bne   :l4
+                 rep   #$20
+                 mx    %00
+                 bra   :nx
+:due             lda   CCV1                 ; both
                  sep   #$20
                  mx    %10
 :l2              ldy   RowOff,x
                  sta   [zpCel],y
                  inx
                  inx
-                 cpx   FineIdx
+                 cpx   CCE
                  bne   :l2
                  rep   #$20
                  mx    %00
                  bra   :nx
-:sx              sep   #$20
+:sx              sep   #$20                 ; the left pixel
                  mx    %10
 :l3              ldy   RowOff,x
                  lda   [zpCel],y
                  and   #$0F
-                 ora   ValSx
+                 ora   CCV1
                  sta   [zpCel],y
                  inx
                  inx
-                 cpx   FineIdx
+                 cpx   CCE
                  bne   :l3
-                 rep   #$20
-                 mx    %00
-                 bra   :nx
-:dx              sep   #$20
-                 mx    %10
-:l4              ldy   RowOff,x
-                 lda   [zpCel],y
-                 and   #$F0
-                 ora   ValDx
-                 sta   [zpCel],y
-                 inx
-                 inx
-                 cpx   FineIdx
-                 bne   :l4
                  rep   #$20
                  mx    %00
 :nx              dec   CCN
