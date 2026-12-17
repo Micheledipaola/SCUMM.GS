@@ -43,6 +43,11 @@ def worker(dati, modo, to, every, outdir, nofast=False):
         for nome in REF_PATCHES:
             if nome in p.S:
                 p.mem.m[p.S[nome]] = 0x60
+        # SlamGen starts "lda SlamOn / beq": as "stz SlamOn / rts" the
+        # reference copies the window with MVN, the build through the stack.
+        if 'SlamGen' in p.S:
+            p.mem.m[p.S['SlamGen']] = 0x9C
+            p.mem.m[p.S['SlamGen'] + 3] = 0x60
         if nofast and 'NoFast' in p.S:
             p.mem.setw(p.S['NoFast'], 1)
     # Game time follows the main loop, not the instructions: GetTick says
@@ -99,6 +104,7 @@ def main():
         a = os.path.join(outdir, 'ref_%09d.png' % n)
         b = os.path.join(outdir, 'cur_%09d.png' % n)
         if not (os.path.exists(a) and os.path.exists(b)):
+            bad.append(n)                           # a run that stopped is a failure
             continue
         if hashlib.md5(open(a, 'rb').read()).digest() != hashlib.md5(open(b, 'rb').read()).digest():
             bad.append(n)

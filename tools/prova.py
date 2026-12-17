@@ -126,7 +126,8 @@ class Partita:
                     cpu.pbr, cpu.pc = b, (r + 7) & 0xFFFF
                     continue
                 if getattr(mondo, 'hb', None) and cpu.cicli >= mondo.hb_next \
-                        and not getattr(mondo, 'in_hb', False):
+                        and not getattr(mondo, 'in_hb', False) \
+                        and not cpu.p & 0x04:            # sei holds it, as on the machine
                     self.batte()
                 cpu.passo()
                 if cpu.passi % ogni == 0:

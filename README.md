@@ -142,30 +142,36 @@ other side. So the address is worked out in full every row, the source bank
 goes into the instruction, and the one row that would run off the end is
 copied the old way.
 
-### Shadowing and PEI slamming
+### Shadowing, and the window through the stack
 
-The PEI slam is six cycles for two bytes: stack and direct page sit on a
-page of bank `$01` SHR memory and `PEI` rewrites that page onto itself so
-the shadow hardware copies it to `$E1`.
+A whole window is 20,480 bytes, and every camera step copies all of them.
+`MVN` straight onto `$E1` refetches its own three bytes for every byte it
+moves and pays a 1 MHz write each time: in KEGS at 2.8 MHz, 32 redraws of
+Maniac's title took 182 ticks, 5.7 ticks a redraw.
 
-It has **not** been timed on a real IIGS for this engine. Emulator numbers
-for a *second* copy of an already-built buffer were:
+A real PEI slam needs the window already sitting in bank `$01`, because `PEI`
+reads the direct page, and the direct page lives in bank `$00`. Here the room
+is up to 960 pixels wide in a block of its own, so that would be a second copy
+before the slam, and the sum loses to `MVN`.
 
-| | cycles/byte |
-|---|---|
-| `MVN` into bank `$01` | 8.4 |
-| the slam onto `$E1` | 6.0 |
-| `MVN` straight onto `$E1` | 12.9 |
+`SlamStanza` keeps the useful half of the trick: the stack. With RAMWRT on,
+bank `$00` writes land in bank `$01`, and with SHR shadowing on bank `$01` is
+copied onto `$E1` as it is written. So S is pointed at the bottom-right byte of
+the window and every word goes
 
-`8.4 + 6.0` vs `12.9`: a slam *after* a blit into `$01` loses. This engine
-composes the room in a Memory Manager buffer (up to 960×128, which does not
-fit in the 32K shadow window `$2000–$9FFF`) and presents once with `MVN`
-onto `$E1`. The slam would win only if the visible 320×128 window were
-*drawn* in bank `$01` with shadowing off, then slammed — not if it is an
-extra hop. That layout fights scrolling (the full room has to stay in the
-heap) and has not been tried on hardware yet. `gs816.py` still models
-`$C035` and `$C002–$C005` so a hardware test can be wired without guessing
-the MMU.
+    lda >room+k,x
+    pha
+
+read straight from the room buffer. `SlamGen` writes one row of those, eighty
+words from the right end back, into a block of its own at startup. X climbs
+the room by `Pitch` and S runs down the screen by itself. Interrupts are shut
+for one row at a time, about half a millisecond, then let in with the real
+stack and RAMWRT back. The same 32 redraws take 108 ticks, 3.4 a redraw.
+
+It needs the window's rows of bank `$01` (`$01:2A00`, 20 KB), which are asked
+of the Memory Manager at a fixed address before any other block. If they are
+taken, or the room is dark (the flashlight cuts each row), the window goes
+with `MVN` as before. `regress.py` checks the two paths draw the same pixels.
 
 What *was* worth doing here, independent of the slam: V2 RLE is column
 runs, so the decoder now writes a whole run before fetching the next byte;

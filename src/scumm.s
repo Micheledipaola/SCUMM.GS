@@ -53,11 +53,9 @@ SCRW             =     160            ; bytes per screen row
 SCRW2            =     320            ; and the pixels, which are double
 SCRPIX           =     320
 ROOMROWS         =     128            ; V2's play area
-* Present via bank $01 + PEI slam. Off until timed on a real IIGS:
-* the 60 KB room cannot live in the 32 KB shadow, so this only changes
-* the visible window copy, and FillArea still writes $E1 unless the
-* whole present path is switched together.
-PEI_PRESENT      =     0
+BENCH            =     0              ; 1: time MVN against the slam once
+SLAMSIZE         =     20480          ; ROOMROWS*SCRW: the window in bank $01
+SLAMADDR         =     $012A00        ; $01:2000+ROOMOFF
 
 * The V2 screen, the way initScreens divides it: two lines of text at
 * the top, then the room, then the panel. The scripts count rows on this
@@ -381,6 +379,20 @@ Start            phk
                  PushWord MyID
                  _EMStartUp
 
+*----- bank $01: the window rows of the shadowed screen (SlamStanza) ----
+* Asked for first, before the big blocks can land on it. If somebody
+* already owns it, the window is copied with MVN as before.
+                 PushLong #0
+                 PushLong #SLAMSIZE
+                 PushWord MyID
+                 PushWord #$C002            ; locked, fixed, at this address
+                 PushLong #SLAMADDR
+                 _NewHandle
+                 sta   SlamErr
+                 PullLong TmpHandle
+                 bcs   :noslam
+                 inc   SlamOn
+:noslam
 *----- the three memory blocks -----------------------------------------
 * No alignment is needed: the 65816's [long pointer],Y addressing carries
 * into the bank by itself, and the offsets in here never exceed the
@@ -422,6 +434,7 @@ Start            phk
                  sta   PixBase
                  lda   BlockHi
                  sta   zpPix+2
+                 jsr   SlamGen
 
                  PushLong #PIXSIZE
                  PushWord #$C010
@@ -2098,6 +2111,9 @@ SfPasso          sep   #$20
 SfMostraErr      lda   SfErr
                  bne   :dire
                  rts
+                 do    BENCH
+:dire            rts
+                 else
 :dire            lda   #15
                  jsr   SetTextColor
                  stz   TxtX
@@ -2125,6 +2141,7 @@ SfMostraErr      lda   SfErr
                  pla
                  beq   :lp
                  rts
+                 fin
 
 * A as four hex digits at TxtX/TxtY.
 DrawHex4         sta   HexVal
@@ -13591,7 +13608,16 @@ DrawRoomReal     lda   RoomH
                  sta   ScrollDis            ; from here on the screen shows
                  lsr   a                    ; this scroll position
                  sta   SrcRow
-                 lda   #ROOMOFF
+                 do    BENCH
+                 jsr   Bench
+                 fin
+                 lda   SlamOn
+                 beq   :mvn
+                 lda   BuioOn
+                 bne   :mvn
+                 jsr   SlamStanza
+                 brl   :sotto
+:mvn             lda   #ROOMOFF
                  sta   DstRow
                  stz   Riga
                  lda   #ROOMOFF2
@@ -13765,6 +13791,233 @@ MvnPiedi         ldy   MvnS
                  cmp   MvnN
                  bcc   :pix
                  rts
+
+*=======================================================================
+* SlamStanza - the whole window onto the screen through the stack
+*=======================================================================
+* MVN onto $E1 pays a 1 MHz write for every byte and refetches its own
+* three bytes each time. Here the stack sits in the window's rows: with
+* RAMWRT on, bank $00 writes land in bank $01, and with SHR shadowing on
+* bank $01 is copied onto $E1 as it is written. Each word is then
+*     lda >room,x / pha
+* read straight from the room buffer, so there is no second copy as a
+* PEI slam would need (the room is 960 wide and lives in its own bank).
+* The code is built once by SlamGen: one row of eighty words, from the
+* right end back, since the stack grows down; X walks up the room by
+* Pitch, S runs down the screen by itself. Interrupts are let in between
+* rows, with the real stack back and RAMWRT off.
+* In: SrcRow = the window's offset in the room; out: Riga = rows done.
+SlamStanza       lda   RoomH
+                 cmp   #ROOMROWS
+                 bcc   :h
+                 lda   #ROOMROWS
+:h               sta   Riga
+                 tax
+                 lda   SrcRow               ; the bottom row first
+:m               dex
+                 beq   :x
+                 clc
+                 adc   Pitch
+                 bra   :m
+:x               sta   TmpW2
+                 lda   Riga                 ; its last byte on the screen
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 sta   TmpW
+                 asl   a
+                 asl   a
+                 clc
+                 adc   TmpW
+                 clc
+                 adc   #$2000+ROOMOFF-1
+                 sta   SlamS
+                 sep   #$20
+                 mx    %10
+                 ldal  $00C035              ; SHR shadowing on, for the slam
+                 pha
+                 and   #$F7
+                 stal  $00C035
+                 rep   #$30
+                 mx    %00
+                 ldx   TmpW2
+                 ldy   Riga
+SlamJsl          jsl   $000000              ; SlamGen writes the address
+                 sep   #$20
+                 mx    %10
+                 pla
+                 stal  $00C035
+                 rep   #$30
+                 mx    %00
+                 rts
+
+                 do    BENCH
+* Bench - the first full-height room is drawn 32 times with MVN and 32
+* times through the stack; the ticks, and NewHandle's answer for bank
+* $01, are written at the top and left there ten seconds.
+Bench            lda   BenchFatto
+                 bne   :no
+                 lda   RoomH
+                 cmp   #ROOMROWS
+                 bcc   :no
+                 inc   BenchFatto
+                 lda   SlamOn
+                 pha
+                 stz   SlamOn
+                 jsr   :giri
+                 sta   BenchM
+                 pla
+                 sta   SlamOn
+                 jsr   :giri
+                 pha
+                 lda   #15
+                 jsr   SetTextColor
+                 stz   TxtX
+                 stz   TxtY
+                 lda   BenchM
+                 jsr   DrawHex4
+                 inc   TxtX
+                 pla
+                 jsr   DrawHex4
+                 inc   TxtX
+                 lda   SlamErr
+                 jsr   DrawHex4
+                 inc   TxtX
+                 lda   SlamOn
+                 jsr   DrawHex4
+                 jsr   :t
+                 sta   BenchA
+:w               jsr   :t
+                 sec
+                 sbc   BenchA
+                 cmp   #600
+                 bcc   :w
+:no              rts
+:giri            jsr   :t
+                 sta   BenchA
+                 lda   #32
+:g               pha
+                 jsr   DrawRoomReal
+                 pla
+                 dec   a
+                 bne   :g
+                 jsr   :t
+                 sec
+                 sbc   BenchA
+                 rts
+:t               PushLong #0
+                 _GetTick
+                 pla
+                 plx
+                 rts
+BenchFatto       ds    2
+BenchA           ds    2
+BenchM           ds    2
+                 fin
+
+* SlamGen - build SlamStanza's code, once zpPix has its block
+SlamGen          lda   SlamOn
+                 beq   :no
+                 PushLong #464                ; SlamProL+400+SlamCodaL, with room
+                 PushWord #$C010
+                 jsr   GetBlock
+                 bcc   :ok
+                 stz   SlamOn
+:no              rts
+:ok              lda   BlockLo
+                 sta   $F0
+                 sta   SlamJsl+1
+                 clc
+                 adc   #SlamGiro-SlamPro
+                 sta   SlamSalto+1
+                 lda   BlockHi
+                 sta   $F2
+                 sep   #$20
+                 mx    %10
+                 sta   SlamJsl+3
+                 ldx   #0
+                 txy
+:pro             lda   SlamPro,x
+                 sta   [$F0],y
+                 iny
+                 inx
+                 cpx   #SlamProL
+                 bcc   :pro
+                 rep   #$20
+                 mx    %00
+                 lda   zpPix
+                 clc
+                 adc   #SCRW-2
+                 sta   TmpW
+:corpo           sep   #$20
+                 mx    %10
+                 lda   #$BF                 ; lda >long,x
+                 sta   [$F0],y
+                 iny
+                 rep   #$20
+                 mx    %00
+                 lda   TmpW
+                 sta   [$F0],y
+                 iny
+                 iny
+                 lda   #$4800               ; the bank, then pha
+                 ora   zpPix+2
+                 sta   [$F0],y
+                 iny
+                 iny
+                 lda   TmpW
+                 cmp   zpPix
+                 beq   :coda
+                 dec   a
+                 dec   a
+                 sta   TmpW
+                 bra   :corpo
+:coda            ldx   #0
+                 sep   #$20
+                 mx    %10
+:tl              lda   SlamCoda,x
+                 sta   [$F0],y
+                 iny
+                 inx
+                 cpx   #SlamCodaL
+                 bcc   :tl
+                 rep   #$20
+                 mx    %00
+                 rts
+
+* Copied by SlamGen, never run here. DBR is still the program bank
+* when they run, so these variables are the ones in here.
+SlamPro          php
+                 sei
+                 tsc
+                 sta   SlamSv
+SlamGiro         sep   #$20
+                 stal  $00C005              ; RAMWRT: bank $00 writes go to $01
+                 rep   #$20
+                 lda   SlamS
+                 tcs
+SlamProL         =     *-SlamPro
+SlamCoda         tsc
+                 sta   SlamS
+                 lda   SlamSv
+                 tcs
+                 sep   #$20
+                 stal  $00C004
+                 rep   #$20
+                 cli                        ; a pending interrupt goes now
+                 txa
+                 sec
+                 sbc   Pitch
+                 tax
+                 sei
+                 dey
+                 beq   SlamFine
+SlamSalto        jmp   $0000                ; SlamGen: back to SlamGiro
+SlamFine         plp
+                 rtl
+SlamCodaL        =     *-SlamCoda
 
 *=======================================================================
 * MvnZp - copy MvnC+1 bytes at offset MvnS from MvnPtrS/MvnSrcB
@@ -19977,9 +20230,10 @@ ClipY1           ds    2
 ClipY2           ds    2
 RunNow           ds    2      ; pixels left in a fast RLE/cel run
 CelLit           ds    2      ; bit 3 of lights: 0 = grey costumes
-SlamDP           ds    2
-SlamStack        ds    2
-SlamPage         ds    2
+SlamOn           ds    2      ; SlamStanza has its bank $01 rows and its code
+SlamSv           ds    2      ; the real stack, while S walks the screen
+SlamS            ds    2      ; where the slam stack has got to
+SlamErr          ds    2
 SpecialeOra      ds    2      ; a special doSentence verb
 NestSlot         ds    2      ; the slot to run here and now
 NestLiv          ds    2      ; how deep the nesting has gone

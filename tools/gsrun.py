@@ -287,11 +287,14 @@ class Mondo:
             self.pop16()
             return
         if numero == 0x0902:                        # NewHandle
-            self.pop32()                            # position
+            posto = self.pop32()                    # position
             attr = self.pop16()
             self.pop16()                            # userID
             size = self.pop32()
-            indirizzo = self.alloca(size, attr)
+            if attr & 0x02:                         # attrAddr: just there
+                indirizzo = posto
+            else:
+                indirizzo = self.alloca(size, attr)
             h = self.nuovo_handle(indirizzo)
             self.metti32(h)
             c.p &= ~0x01                            # carry clear: it worked
