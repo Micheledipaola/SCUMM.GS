@@ -54,6 +54,7 @@ SCRW2            =     320            ; and the pixels, which are double
 SCRPIX           =     320
 ROOMROWS         =     128            ; V2's play area
 BENCH            =     0              ; 1: time MVN against the slam once
+INVBUF           =     $FFFF          ; TabDisco: InvBuf, which lives at zpInv
 SLAMSIZE         =     20480          ; ROOMROWS*SCRW: the window in bank $01
 SLAMADDR         =     $012A00        ; $01:2000+ROOMOFF
 
@@ -299,6 +300,7 @@ PixPulito        =     $BC            ; zpPix holds a freshly decoded room, nobo
 SlotFrz          =     $BE            ; SLOTS words: how many cutscenes froze this script
 FrzLiv           =     $E6            ; cutscenes open that froze the others
 Sciolti          =     $E8            ; RunScripts: live scripts not frozen, this pass
+zpInv            =     $EA            ; InvBuf: the carried objects' descriptions, a block of its own
 
 *=======================================================================
 Start            phk
@@ -415,6 +417,20 @@ Start            phk
                  sta   zpOI
                  lda   BlockHi
                  sta   zpOI+2
+                 PushLong #INVARENA          ; InvBuf, out of the program bank
+                 PushWord #$C010
+                 jsr   GetBlock
+                 bcs   :nomem0
+                 lda   BlockLo
+                 sta   zpInv
+                 lda   BlockHi
+                 sta   zpInv+2
+                 ldy   #INVARENA-2          ; nothing in it yet
+                 lda   #0
+:invz            sta   [zpInv],y
+                 dey
+                 dey
+                 bpl   :invz
 
                  PushLong #RESSIZE
                  PushWord #$C010
@@ -439,7 +455,7 @@ Start            phk
                  PushLong #PIXSIZE
                  PushWord #$C010
                  jsr   GetBlock
-                 bcs   :nomem0
+                 bcs   :nomem
                  lda   BlockLo
                  sta   zpBg
                  lda   BlockHi
@@ -6373,40 +6389,43 @@ CCInizio         stz   CCRec
                  lsr   a
                  eor   CCT
                  eor   CelW
-                 and   #CCNB-1
-                 asl   a                    ; * 48
-                 asl   a
-                 asl   a
-                 asl   a
+                 and   #CCNB-2              ; two buckets a set: a cel drawn
+                 asl   a                    ; two ways (mirrored, another
+                 asl   a                    ; palette) hashes to one place,
+                 asl   a                    ; and with one bucket each threw
+                 asl   a                    ; the other out every frame
                  sta   CCT
                  asl   a
                  clc
                  adc   CCT
                  sta   CCB
-                 tay
-                 lda   [zpCC],y
-                 cmp   CCGen
-                 bne   :manca
-                 iny
-                 iny
-                 lda   [zpCC],y
-                 sta   CCY                  ; where its steps are
-                 iny
-                 iny
-                 ldx   #0
-:cfr             lda   [zpCC],y
-                 cmp   CCKey,x
-                 bne   :manca
-                 iny
-                 iny
-                 inx
-                 inx
-                 cpx   #44
-                 bcc   :cfr
-                 jsr   CCDisegna
+                 jsr   CCProva
+                 bcs   :preso
+                 lda   CCB
+                 clc
+                 adc   #48
+                 jsr   CCProva
+                 bcc   :manca
+:preso           jsr   CCDisegna
                  sec
                  rts
-:manca           lda   CCPtr                ; write it down this time
+:manca           ldy   CCB                  ; the first bucket's cel moves to
+                 ldx   #48/2                ; the second, the new one goes
+:sposta          lda   [zpCC],y             ; first
+                 pha
+                 tya
+                 clc
+                 adc   #48
+                 tay
+                 pla
+                 sta   [zpCC],y
+                 tya
+                 sec
+                 sbc   #48-2
+                 tay
+                 dex
+                 bne   :sposta
+                 lda   CCPtr                ; write it down this time
                  cmp   CCTop
                  bcc   :posto
                  jsr   CCReset
@@ -6416,6 +6435,32 @@ CCInizio         stz   CCRec
                  lda   #1
                  sta   CCRec
                  clc
+                 rts
+
+* CCProva - A = a bucket: carry set if it holds this cel (CCY = its steps)
+CCProva          tay
+                 lda   [zpCC],y
+                 cmp   CCGen
+                 bne   :no
+                 iny
+                 iny
+                 lda   [zpCC],y
+                 sta   CCY                  ; where its steps are
+                 iny
+                 iny
+                 ldx   #0
+:cfr             lda   [zpCC],y
+                 cmp   CCKey,x
+                 bne   :no
+                 iny
+                 iny
+                 inx
+                 inx
+                 cpx   #44
+                 bcc   :cfr
+                 sec
+                 rts
+:no              clc
                  rts
 
 * CCSpazio - carry set (and the recording given up) if a step might not fit
@@ -8151,9 +8196,9 @@ ExecSlot         asl   a
                  bra   :base
 :nondeposito     cmp   #DA_MANO
                  bne   :dastanza
-                 lda   #InvBuf              ; the script of an object that is
+                 lda   zpInv                ; the script of an object that is
                  sta   zpCode               ; is carrying: its description
-                 lda   #^InvBuf             ; was copied here when it was
+                 lda   zpInv+2              ; was copied here when it was
                  sta   zpCode+2             ; was picked up
                  bra   :base
 :dastanza        lda   zpRaw
@@ -12975,7 +13020,7 @@ PuliscoRett      lda   Vars+VO_LIGHTS
 RettCopia        lda   BlkW
                  lsr   a
                  sta   TmpW2                ; bytes to copy per row
-                 beq   :fine
+                 beq   RettFine
                  dec   a
                  sta   MvnC
                  lda   zpSrcR
@@ -12997,22 +13042,27 @@ RettCopia        lda   BlkW
                  clc
                  adc   ColByte
                  sta   MvnS
-:riga            jsr   MvnZp
-                 bcs   :lento
-:okriga          inc   Riga
+                 lda   zpSrcR               ; both whole banks, as zpPix, zpBg
+                 ora   zpDstR               ; and zpObj are: one block move a
+                 ora   NoFast               ; row and nothing else checked
+                 bne   RettRiga
+                 brl   RettBanchi
+RettRiga         jsr   MvnZp
+                 bcs   RettLento
+RettOk           inc   Riga
                  lda   Riga
                  sec
                  sbc   DstY
                  cmp   BlkH
-                 bcs   :fine
+                 bcs   RettFine
                  lda   MvnS
                  clc
                  adc   Pitch
                  sta   MvnS
-                 bra   :riga
-:fine            rts
+                 bra   RettRiga
+RettFine         rts
 
-:lento           ldy   MvnS
+RettLento        ldy   MvnS
                  ldx   #0
 :pix             lda   [zpSrcR],y
                  sta   [zpDstR],y
@@ -13022,7 +13072,49 @@ RettCopia        lda   BlkW
                  inx
                  cpx   TmpW2
                  bcc   :pix
-                 bra   :okriga
+                 bra   RettOk
+
+* RettBanchi - RettCopia between two buffers that each start a bank. The
+* room is at most 61440 bytes, so no row can leave its bank, and source
+* and destination offsets are the same. The move leaves DBR on the
+* destination, so what the loop needs is on the stack.
+RettBanchi       sep   #$20
+                 mx    %10
+                 lda   zpDstR+2
+                 sta   :op+1
+                 lda   zpSrcR+2
+                 sta   :op+2
+                 rep   #$30
+                 mx    %00
+                 lda   BlkH
+                 beq   :fine
+                 pha                        ; 5,s: rows
+                 lda   Pitch
+                 sec
+                 sbc   TmpW2
+                 pha                        ; 3,s: row to row
+                 lda   MvnC
+                 pha                        ; 1,s: bytes, less one
+                 ldx   MvnS
+                 txy
+:r               lda   1,s
+:op              mvn   $00,$00
+                 lda   5,s
+                 dec   a
+                 beq   :via
+                 sta   5,s
+                 txa
+                 clc
+                 adc   3,s
+                 tax
+                 tay
+                 bra   :r
+:via             pla
+                 pla
+                 pla
+                 phk
+                 plb
+:fine            rts
 
 * NeroRett - the same rectangle, black, for a dark room
 NeroRett         lda   BlkW
@@ -15092,22 +15184,22 @@ CopiaInMano      stz   InvIdx
                  adc   #0
                  sta   zpNome+2
 
-                 ldy   #0
-:giro            lda   [zpNome],y
-                 sta   CopiaByte
-                 tya
-                 clc
+                 lda   zpInv                ; and where to: $F0 is free
+                 clc                        ; once the game runs
                  adc   CopiaDst
-                 tax
+                 sta   $F0
+                 lda   zpInv+2
+                 sta   $F2
+                 ldy   #0
                  sep   #$20
                  mx    %10
-                 lda   CopiaByte
-                 sta   InvBuf,x
-                 rep   #$20
-                 mx    %00
+:giro            lda   [zpNome],y
+                 sta   [$F0],y
                  iny
                  cpy   CopiaQ
                  bcc   :giro
+                 rep   #$20
+                 mx    %00
 
                  ldx   InvIdx
                  lda   ObjNo
@@ -15171,18 +15263,12 @@ TogliDiMano      sta   ToltoNo
 :sposta          lda   ToltoSrc
                  cmp   InvTop
                  bcs   :spostato
-                 tax
+                 tay
                  sep   #$20
                  mx    %10
-                 lda   InvBuf,x
-                 sta   ToltoByte
-                 rep   #$20
-                 mx    %00
-                 ldx   ToltoDst
-                 sep   #$20
-                 mx    %10
-                 lda   ToltoByte
-                 sta   InvBuf,x
+                 lda   [zpInv],y
+                 ldy   ToltoDst
+                 sta   [zpInv],y
                  rep   #$20
                  mx    %00
                  inc   ToltoSrc
@@ -16336,9 +16422,9 @@ CercaObcd        stz   ObjDove
                  lda   InvPos,x             ; he is carrying it: the place
                  sta   ObjBaseT             ; is the one the arena gave it
                  clc
-                 adc   #InvBuf
+                 adc   zpInv                ; a block that never crosses a bank
                  sta   zpNome
-                 lda   #^InvBuf
+                 lda   zpInv+2
                  sta   zpNome+2
                  lda   #1
                  sta   ObjDove
@@ -19665,7 +19751,7 @@ TabDisco         dw    Vars,512
                  dw    InvPos,INVSLOTS*2
                  dw    InvLen,INVSLOTS*2
                  dw    InvTop,2
-                 dw    InvBuf,7680
+                 dw    INVBUF,7680          ; INVBUF: zpInv's block, not in here
                  dw    RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64   ; the file keeps its 8192 bytes of arena; the last 512 are not held in memory
                  dw    NomiObj,NNOMI*2
                  dw    NomiBuf,NNOMI*24
@@ -19707,9 +19793,9 @@ SalvaPos         jsr   ViaPos               ; if it was there, throw it away
 :lp              ldx   DiscoIdx
                  lda   TabDisco,x
                  beq   :finito
+                 jsr   DiscoBuf
                  sta   WriteBuf
-                 lda   #^Vars
-                 sta   WriteBuf+2
+                 sty   WriteBuf+2
                  inx
                  inx
                  lda   TabDisco,x
@@ -19729,6 +19815,14 @@ SalvaPos         jsr   ViaPos               ; if it was there, throw it away
 :male            sec
                  rts
 
+* DiscoBuf - A = a TabDisco address: A/Y = where it really is
+DiscoBuf         ldy   #^Vars
+                 cmp   #INVBUF
+                 bne   :qui
+                 lda   zpInv
+                 ldy   zpInv+2
+:qui             rts
+
 *=======================================================================
 * CaricaPos - read slot PosI back
 *=======================================================================
@@ -19747,9 +19841,9 @@ CaricaPos        jsr   ApriPosR
 :lp              ldx   DiscoIdx
                  lda   TabDisco,x
                  beq   :finito
+                 jsr   DiscoBuf
                  sta   ReadBuf
-                 lda   #^Vars
-                 sta   ReadBuf+2
+                 sty   ReadBuf+2
                  inx
                  inx
                  lda   TabDisco,x
@@ -20736,7 +20830,6 @@ InvObj           ds    {80}*2               ; what is being carried
 InvPos           ds    {80}*2               ; where its description sits
 InvLen           ds    {80}*2               ; and how long it is
 InvTop           ds    2                    ; first free byte of the arena
-InvBuf           ds    7680               ; the descriptions themselves
 ToltoNo          ds    2
 ToltoPos         ds    2
 ToltoLen         ds    2

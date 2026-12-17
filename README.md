@@ -318,6 +318,25 @@ camera moving with two characters on screen, went from about 11.6 ticks to
 9.5. What is left is mostly the window copied to the screen when the camera
 moves, and the stores of the costumes themselves.
 
+Then three more, measured the same way:
+
+- **The window through the stack** (see *The screen*): a camera step went
+  from 5.7 to 3.4 ticks in KEGS.
+- **Two cels a bucket.** The cel cache hashed a cel by its address and width
+  only, so the same cel drawn two ways, or two cels that hashed alike, threw
+  each other out every frame: 56 of 64 misses in the chase were that. Each
+  bucket now has a second place, the newcomer pushes the old one into it, and
+  the chase misses each cel once, the first time (23 misses in 452 cels).
+- **Putting the room back under a character.** The three room buffers are
+  whole banks, so a rectangle between them is one block move a row with
+  nothing to check, instead of a call that checked banks and bounds on every
+  row of a dozen bytes.
+
+The heaviest frame of the chase went from 9.2 to 7.7 ticks in the emulator,
+which counts screen writes as fast. To make room for all this, the carried
+objects' descriptions (7.5 KB) moved out of the program bank into a block of
+their own; the saved games are written exactly as before.
+
 A cutscene now also freezes the other scripts until its end, as ScummVM's
 does: the chase went on during the lab scene, Edna caught the kid there, and
 the scene was still talking while he sat in the dungeon.

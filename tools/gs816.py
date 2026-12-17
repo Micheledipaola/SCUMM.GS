@@ -634,6 +634,31 @@ for code, modo, fn in ((0x69, 'imm', _adc), (0x6D, 'abs', _adc),
     TAVOLA[code] = fop
 
 
+# stack relative (n,s): always bank $00
+def _a_sr(c):
+    return (c.s + c.fb()) & 0xFFFF
+
+
+@istr(0xA3)
+def lda_sr(c):
+    _carica_a(c, _a_sr(c))
+
+
+@istr(0x83)
+def sta_sr(c):
+    _salva_a(c, _a_sr(c))
+
+
+@istr(0x63)
+def adc_sr(c):
+    _adc(c, c.leggi(_a_sr(c), c.m16))
+
+
+@istr(0xE3)
+def sbc_sr(c):
+    _sbc(c, c.leggi(_a_sr(c), c.m16))
+
+
 def _logica(c, v, quale):
     bit16 = c.m16
     mask = 0xFFFF if bit16 else 0xFF
