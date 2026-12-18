@@ -3602,6 +3602,19 @@ LoadZMus         stz   ZmOn
                  lda   #1
                  sta   ZmOn
                  jsr   ZmHBOn
+* Slot 127, if there is one, is no sound: it loads the Amiga samples
+* that live in DOC RAM for good ($1000 up: footsteps, doors, the small
+* ones), so playing them later loads nothing. VAR_LAST_SOUND is left
+* as the game had it.
+                 lda   #127
+                 jsr   ZmHas
+                 bcs   :no
+                 lda   Vars+VO_LASTSND
+                 pha
+                 lda   #127
+                 jsr   ZmStart
+                 pla
+                 sta   Vars+VO_LASTSND
 :no              rts
 :chiudi          jsl   $E100A8
                  dw    CloseGS

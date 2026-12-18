@@ -145,9 +145,11 @@ if [ -d "$ZAK" ]; then
   ZAKAMIGA="${ZAKAMIGA:-$ROOT/private/data/ZakAmiga}"
   if [ -d "$ZAKAMIGA" ]; then
     echo "    Amiga samples from $ZAKAMIGA"
-    AMIGA="--amiga=$ZAKAMIGA:${ZAK_AMIGA_SOUNDS:-10,11,80,93}"
+    AMIGA="--amiga=$ZAKAMIGA:${ZAK_AMIGA_SOUNDS:-all}"
   fi
   python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE $AMIGA | tail -1
+  # The pipe hides zak_music.py's exit status: a missing ZMUS is the failure.
+  [ -s stage/ZAK/ZMUS ] || { echo "zak_music.py failed: no stage/ZAK/ZMUS" >&2; exit 1; }
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2

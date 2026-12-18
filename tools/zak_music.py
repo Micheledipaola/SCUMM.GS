@@ -664,6 +664,15 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
     waves = wave_block()
     hdr = 6 + 16 * NSLOTS + len(waves)
     stats = []
+    # Amiga samples that play often (footsteps, doors) or are small live in
+    # DOC RAM for good, loaded once by slot 127; the rest come with their sound.
+    amiga = {n: p for n, (k, p) in (samples or {}).items() if k == 'amiga'}
+    bank, loader = {}, None
+    if amiga:
+        import sample_zmus
+        want = {n: it for n, it in amiga.items()
+                if n in AMIGA_BANK or sample_zmus.amiga_table(*it, 8192)['size'] <= 2048}
+        bank, loader = sample_zmus.amiga_bank(want)
     for n in range(nsnd):
         blob = sound_blob(ix, n, cache)
         if blob is None or (only is not None and n not in only):
@@ -691,7 +700,15 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
                 pk, loff = sample_zmus.fire(path)
                 lp = 0
             elif kind == 'amiga':            # path: (blob, ScummVM class, args)
-                pk, loff = sample_zmus.amiga_sound(*path)
+                # An Amiga loop lasts only as long as the PCjr sound did when
+                # that one ends by itself: the scripts never stop it (the
+                # drawer, 68, hummed on for ever).
+                cut = None if lp is not None or not ended else max(1, ev[-1][0])
+                cut = AMIGA_CUT.get(n, cut)
+                if n in bank:
+                    pk, loff = sample_zmus.amiga_events(bank[n][0], bank[n][1], False, cut)
+                else:
+                    pk, loff = sample_zmus.amiga_sound(*path, cut=cut)
                 lp = None if loff is None else 0
                 loff = loff or 0
             else:
@@ -710,6 +727,12 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
         table.append((hdr + len(body), len(pk), blob[4], blob[5], ltick, loff))
         body += pk
         stats.append((n, len(ev), len(pk), ev[-1][0] / OUT_HZ, ended, lp))
+    if loader:                           # slot 127: the bank, loaded at start
+        table += [(0, 0, 0, 0, 0xFFFF, 0)] * (127 - len(table))
+        table.append((hdr + len(body), len(loader), 255, 0, 0xFFFF, 0))
+        body += loader
+        if verbose:
+            print(f'  Amiga bank: {len(bank)} sounds, {len(loader) // 256} pages at $1000')
     with open(out, 'wb') as f:
         f.write(b'ZMUS' + struct.pack('<H', nsnd))
         table += [(0, 0, 0, 0, 0xFFFF, 0)] * (NSLOTS - len(table))
@@ -776,6 +799,12 @@ def render_wav(datadir, sound, path):
 
 
 AMIGA_SIMPLE = ('Single', 'SingleLooped', 'MultiLooped', 'MultiLoopedDuration')
+AMIGA_BANK = {6, 7, 8, 9, 10, 11}        # footsteps and doors: always in the bank
+# Loops cut by ear where the PCjr length is wrong for the Amiga sample.
+AMIGA_CUT = {}
+# Sounds made of another one played backwards, by ear: the drawer opening
+# (68) is an 84-byte hum on the Amiga, its closing (69) a real slide.
+AMIGA_REVERSE = {68: 69}
 
 
 def amiga_samples(folder, wanted):
@@ -791,10 +820,16 @@ def amiga_samples(folder, wanted):
     ix = Index(folder)
     out = {}
     for n in wanted:
+        if n >= len(ix.sounds.rooms):
+            continue
         r, o = ix.sounds.rooms[n], ix.sounds.offsets[n]
+        if r in (0, 255) or r >= 200:
+            continue
         f = ix.room_file(r)
         size = struct.unpack_from('<H', f, o)[0]
         blob = f[o:o + size]
+        if len(blob) < 12:
+            continue
         crc = zlib.crc32(blob[0x0A:0x0A + struct.unpack_from('>H', blob, 8)[0]]) & 0xFFFFFFFF
         cls, args = table.get(crc, (None, None))
         if cls in AMIGA_SIMPLE:
@@ -829,8 +864,17 @@ if __name__ == '__main__':
         for x in a:
             if x.startswith('--amiga='):
                 d, lst = x[8:].rsplit(':', 1)
-                for n, item in amiga_samples(d, [int(v) for v in lst.split(',')]).items():
-                    samples[n] = ('amiga', item)
+                nums = range(1, 128) if lst == 'all' else [int(v) for v in lst.split(',')]
+                got = amiga_samples(d, sorted(set(nums) | set(AMIGA_REVERSE.values())))
+                for n, src in AMIGA_REVERSE.items():
+                    if n in nums and src in got:
+                        blob, cls, args = got[src]
+                        blob = bytearray(blob)
+                        blob[args[0]:args[0] + args[1]] = blob[args[0]:args[0] + args[1]][::-1]
+                        got[n] = (bytes(blob), cls, args)
+                for n, item in got.items():
+                    if n in nums:
+                        samples.setdefault(n, ('amiga', item))   # --snore/--fire win
         for x in a:
             if x.startswith('--mute='):
                 for n in x[7:].split(','):

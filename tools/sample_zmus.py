@@ -286,16 +286,16 @@ AMIGA_LOOP = (0xE0, 8192)
 
 
 def amiga_step(vol, full):
-    """An Amiga volume (0..63) as a DOC volume step: 63 is step 3, and every
-    step down is about 1.7 dB, as VOLTAB goes."""
+    """An Amiga volume (0..63) as a DOC volume step: 63 is step 1 (it was 3,
+    two steps up after listening), and every step down is about 1.7 dB, as
+    VOLTAB goes."""
     vol = max(1, min(63, vol))
-    return max(0, min(14, 3 + int(round(20 * np.log10(63.0 / vol) / 1.7))))
+    return max(0, min(14, 1 + int(round(20 * np.log10(63.0 / vol) / 1.7))))
 
 
-def amiga_sound(blob, cls, args):
-    """One of ScummVM's simple V2A sounds (player_v2a.cpp) as ZMUS events:
-    Single, SingleLooped, MultiLooped, MultiLoopedDuration. Returns (bytes,
-    loop offset or None)."""
+def amiga_table(blob, cls, args, most):
+    """The sample of one of ScummVM's simple V2A sounds as a DOC table of at
+    most `most` bytes, and how to play it."""
     off, size = args[0], args[1]
     smp = np.frombuffer(bytes(blob[off:off + size]), np.int8).astype(np.float64)
     loop = cls in ('SingleLooped', 'MultiLooped')
@@ -306,7 +306,6 @@ def amiga_sound(blob, cls, args):
     else:
         chans = [(args[2], args[3]), (args[4], args[5])]
     dur = args[6] if cls == 'MultiLoopedDuration' else None
-    page, most = AMIGA_LOOP if (loop or dur) else AMIGA_ONCE
     n = len(smp)
     t = 256
     while t < min(n, most):
@@ -321,25 +320,82 @@ def amiga_sound(blob, cls, args):
     pcm = np.full(t, 128.0)
     pcm[:n] = np.clip(np.round(smp), -127, 127) + 128
     pcm = bytes(np.clip(pcm, 1, 255).astype(np.uint8))
-    ev = bytearray(upload_event(page, pcm))
-    wp = page - 0x80
-    hz0 = AMIGA_CLOCK / chans[0][0]
+    return dict(pcm=pcm, code=code, size=t, scale=scale, chans=chans,
+                loop=loop or False, dur=dur, length=size)
+
+
+def amiga_events(tab, page, upload, cut=None):
+    """The ZMUS events of a table at DOC page `page`: loaded there first
+    when `upload`, otherwise it is already there (the bank). `cut`: a loop
+    that stops after that many ticks instead of running until stopped."""
+    if cut and tab['loop']:
+        tab = dict(tab, loop=False, dur=cut)
+    ev = bytearray(upload_event(page, tab['pcm']) if upload else b'')
+    wp = (page - 0x80) & 0xFF                   # the note's page is counted from $8000
+    chans = tab['chans']
     for osc in (0, 1):
         per, vol = chans[osc] if len(chans) == 2 else chans[0]
-        fo = doc_fo(AMIGA_CLOCK / per * scale)
-        ev += note_event(osc, wp, code, fo, step=amiga_step(vol, len(chans) == 1))
-    if loop:
+        fo = doc_fo(AMIGA_CLOCK / per * tab['scale'])
+        ev += note_event(osc, wp, tab['code'], fo, step=amiga_step(vol, len(chans) == 1))
+    if tab['loop']:
         lo = len(ev)
         ev += struct.pack('<BBH', 255, 7, 0)              # a pause, over and over
         ev += struct.pack('<BBH', 255, 5, 0)              # (the end loops back to it)
         return bytes(ev), lo
-    ticks = dur if dur else 1 + int(60 * size / hz0)
+    hz0 = AMIGA_CLOCK / chans[0][0]
+    ticks = tab['dur'] if tab['dur'] else 1 + int(60 * tab['length'] / hz0)
     while ticks > 255:
         ev += struct.pack('<BBH', 255, 7, 0)
         ticks -= 255
     ev += halt_event(0, ticks) + halt_event(1)
     ev += struct.pack('<BBH', 2, 5, 0)
     return bytes(ev), None
+
+
+def amiga_sound(blob, cls, args, cut=None):
+    """One of ScummVM's simple V2A sounds (player_v2a.cpp) as ZMUS events,
+    its sample loaded when it starts: (bytes, loop offset or None)."""
+    loop = cls in ('SingleLooped', 'MultiLooped', 'MultiLoopedDuration')
+    tab = amiga_table(blob, cls, args, AMIGA_LOOP[1])
+    if loop or tab['size'] > AMIGA_ONCE[1]:   # a big one-shot (the plane, the till)
+        page = AMIGA_LOOP[0]                  # rather than squeezed into 4 KB
+    else:
+        page = AMIGA_ONCE[0]
+    return amiga_events(tab, page, True, cut)
+
+
+BANK_FIRST, BANK_END = 0x10, 0x80       # DOC RAM $1000-$7FFF: free in Zak (no SFX)
+
+
+def amiga_bank(items, most=4096):
+    """The sounds that play often, or are small, live in DOC RAM for good:
+    each table once (footsteps share theirs), on its own size boundary.
+    items: n -> (blob, cls, args). Returns {n: (table, page)} for those that
+    fit and the event that loads the bank, or None."""
+    tabs = {n: amiga_table(*it, most) for n, it in items.items()}
+    byp = {}
+    for n, t in tabs.items():
+        byp.setdefault(t['pcm'], []).append(n)
+    used = bytearray(BANK_END)
+    for i in range(BANK_FIRST):
+        used[i] = 1
+    placed, ram = {}, bytearray((BANK_END - BANK_FIRST) * 256)
+    for pcm, ns in sorted(byp.items(), key=lambda kv: -len(kv[0])):
+        pages = len(pcm) // 256 or 1
+        for p in range(BANK_FIRST, BANK_END - pages + 1, pages):
+            if not any(used[p:p + pages]):
+                used[p:p + pages] = b'\x01' * pages
+                o = (p - BANK_FIRST) * 256
+                ram[o:o + len(pcm)] = pcm
+                for n in ns:
+                    placed[n] = (tabs[n], p)
+                break
+    if not placed:
+        return {}, None
+    top = max(p + len(t['pcm']) // 256 for t, p in placed.values())
+    loader = upload_event(BANK_FIRST, bytes(ram[:(top - BANK_FIRST) * 256]))
+    loader += struct.pack('<BBH', 2, 5, 0)
+    return placed, loader
 
 
 def to_wav(path, out):
