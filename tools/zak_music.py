@@ -670,8 +670,8 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
     bank, loader = {}, None
     if amiga:
         import sample_zmus
-        want = {n: it for n, it in amiga.items()
-                if n in AMIGA_BANK or sample_zmus.amiga_table(*it, 8192)['size'] <= 2048}
+        want = {n: it for n, it in amiga.items() if it[1] in AMIGA_SIMPLE and
+                (n in AMIGA_BANK or sample_zmus.amiga_table(*it, 8192)['size'] <= 2048)}
         bank, loader = sample_zmus.amiga_bank(want)
     for n in range(nsnd):
         blob = sound_blob(ix, n, cache)
@@ -705,7 +705,10 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
                 # drawer, 68, hummed on for ever).
                 cut = None if lp is not None or not ended else max(1, ev[-1][0])
                 cut = AMIGA_CUT.get(n, cut)
-                if n in bank:
+                if path[1] not in AMIGA_SIMPLE:      # a little program: v2a_special
+                    import v2a_special
+                    pk, loff = v2a_special.compile(*path, cut=cut)
+                elif n in bank:
                     pk, loff = sample_zmus.amiga_events(bank[n][0], bank[n][1], False, cut)
                 else:
                     pk, loff = sample_zmus.amiga_sound(*path, cut=cut)
@@ -815,7 +818,12 @@ def amiga_samples(folder, wanted):
     table = {}
     src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'player_v2a.crc.txt')).read()
     for m in re.finditer(r'CRCToSound\(0x([0-9A-Fa-f]+),\s*V2A_Sound_(\w+)\(([^;]*)\)\);', src):
-        nums = [int(v, 0) for v in re.findall(r'0x[0-9A-Fa-f]+|\b\d+\b', m.group(3))]
+        rest = m.group(3)
+        nums = [int(v, 0) for v in re.findall(r'0x[0-9A-Fa-f]+|\b\d+\b', rest.split('"')[0])]
+        st = re.search(r'"((?:\\x[0-9A-Fa-f]{2})*)"', rest)
+        if st:                                     # the typewriter's durations
+            nums.append([int(h, 16) for h in re.findall(r'\\x([0-9A-Fa-f]{2})', st.group(1))])
+            nums.append('true' in rest.split('"')[-1])
         table[int(m.group(1), 16)] = (m.group(2), nums)
     ix = Index(folder)
     out = {}
@@ -832,7 +840,8 @@ def amiga_samples(folder, wanted):
             continue
         crc = zlib.crc32(blob[0x0A:0x0A + struct.unpack_from('>H', blob, 8)[0]]) & 0xFFFFFFFF
         cls, args = table.get(crc, (None, None))
-        if cls in AMIGA_SIMPLE:
+        import v2a_special
+        if cls in AMIGA_SIMPLE or cls in v2a_special.CLASSES:
             out[n] = (blob, cls, args)
         else:
             print(f'  sound {n}: Amiga {cls or "unknown"}, kept as PCjr')
