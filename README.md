@@ -218,6 +218,31 @@ shows either way — clear too much and the Caponian clerk loses the disguise th
 game lights once with `animateActor 24`, clear too little and he keeps the hat
 into the aliens' room.
 
+### In the dark
+
+Variable 12 says how a room is lit: bit 1 the room light, bit 2 the
+flashlight, bit 3 whether characters keep their colours. With the light off
+and the flashlight on, the original shows a beam the size `lights()` asked
+for - Zak's lighter in the cave is 3 by 3 strips - centred on the pointer,
+not on the player (ScummVM's `drawFlashlight` does the same for Zak and
+Maniac). Outside it the room is black, but the characters are drawn over
+the black and stay visible.
+
+The engine used to centre the beam on the player and black out whole rows
+when sending the window to the screen, which hid the player too. Now the
+dark is laid in the picture buffer before the characters are drawn
+(`ScuroFuori`), after the room is composed, after a character's old square is
+put back and after an object changes. When the pointer moves, only the old
+and the new square of the beam are put back (`TorciaMuovi`).
+
+### Zak's colours
+
+The boot script blacks two of Zak's colours, 9 and 14, for the boss's
+office and the titles, and gives them back before "Later that night, Zak's
+in bed": the pyjamas in the dream are blue, the suit in the office black,
+and the clothes in the game his own. A patch here used to force them black
+on every frame, which threw the second half away.
+
 ## What a frame costs
 
 The speed work, in short (each part has its own section):

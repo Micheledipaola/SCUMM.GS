@@ -1,30 +1,30 @@
-# Nothing of the game ever goes in here.
-data/
-*.LFL
-*.2mg
-*.nes
-*.NES
-src/fontdata.s
-
+# PRIVATE repository: game data, ROMs and disk images are kept here on purpose.
+# Only build leftovers are ignored.
 build/
-stage/
-keep_saves/
-.save_extract/
-src/SCUMM
-src/SCUMM_Symbols.txt
-src/*_Output.txt
-src/*Output_Error.txt
-src/error_output.txt
+src/SCUMM_Output.txt
 src/_FileInformation.txt
-macros/
-tools/bin/
-src/macrotst*
-src/Util.Macs
+src/error_output.txt
+src/SCUMM_Symbols.txt
+src/fontdata.s
+tools/__pycache__/
 __pycache__/
-*.pyc
-tools/_*
-.cursor/
-tmp/
-.DS_Store
-build.local.sh
-macros/
+
+# Working copies laid out by private/restore.sh (the originals stay in private/)
+/data/
+/rom/
+/macros/
+/stage/
+/cache_nes/
+/cache_sfx/
+/cache_mus/
+/toolchain-bin/
+/tools/bin/
+/keep_saves/
+/.save_extract/
+# Zak samples copied from private/audio/ for build_scumm.sh
+/music/ZAKTHEME.MID
+/music/FIRE.mp3
+/music/SNORE.mp3
+# The assembled interpreter
+/src/SCUMM
+/incoming/

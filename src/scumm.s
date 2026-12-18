@@ -581,7 +581,8 @@ MainLoop         jsr   Orologio
 * aliens' necks under their heads, the baker flashing at his window.
 * RidisegnaAttori does nothing at all unless something is dirty, so
 * asking it every pass costs nothing when nothing broke.
-:nocam           jsr   RidisegnaAttori
+:nocam           jsr   TorciaMuovi          ; the beam follows the pointer
+                 jsr   RidisegnaAttori
 
 * The F key: compose the whole room every frame, the way every object
 * state change used to. This has to be looked at here, on the way
@@ -4085,9 +4086,11 @@ ZmVoice          lda   ZmCtl
                  and   #$000F
                  sta   ZmStepN              ; volume step, 15 = silent
                  cmp   #15
-                 bcs   :ferma
+                 bcs   :fermav
                  lda   ZmFo
-                 beq   :ferma
+                 bne   :suona
+:fermav          jmp   ZmHaltV
+:suona           anop
                  lda   ZmStepN
                  sta   ZmStep,x
                  stx   ZmX
@@ -4128,7 +4131,13 @@ ZmVoice          lda   ZmCtl
                  clc
                  adc   #16                  ; pages 24, 32, 40
                  bra   :quale
-:rumore          lda   ZmCtl
+:rumore          lda   ZmFo                 ; bit 15: the raw hiss of the
+                 bpl   :morbido             ; effects, pages 6-7 (zak_music
+                 and   #$7FFF               ; RAW_NOISE)
+                 sta   ZmFo
+                 lda   #6
+                 bra   :quale
+:morbido         lda   ZmCtl
                  and   #$0080
                  bne   :bianco
                  lda   #16                  ; periodic noise: page 16
@@ -4646,7 +4655,11 @@ ZmWrite          php
                  tax
                  lda   #0                   ; 256 bytes
                  ldy   ZmKindN
-                 cpy   #8
+                 cpy   #6
+                 bne   :non6
+                 lda   #$08                 ; 512: the raw noise of pages 6-7
+                 bra   :dimok
+:non6            cpy   #8
                  bcc   :dimok
                  lda   #$18                 ; 2048 bytes
 :dimok           jsr   DocWr
@@ -5247,17 +5260,12 @@ PalettaAttori    stz   ActIdx
                  sta   ActIdx
                  cmp   #NACT*2
                  bcc   :lp
-                 lda   IsZak
-                 beq   :fine
-                 sep   #$20
-                 mx    %10
-                 lda   #0                   ; Zak's suit (9, 14) is black
-                 sta   ActPal+16+1          ; and so is colour 1 (hair /
-                 sta   ActPal+16+9          ; outline). Other actors keep
-                 sta   ActPal+16+14         ; their colours (the flying hat)
-                 rep   #$20
-                 mx    %00
-:fine            rts
+* Zak's own colours are the boot script's: Color(9,0) and Color(14,0)
+* for the opening (the boss's office, the titles), Color(9,9) and
+* Color(14,14) before "Later that night": the pyjamas in the dream are
+* blue, as on the Amiga and in ScummVM. They used to be forced black here
+* and in ApplicaPalCost on every frame, which threw the second pair away.
+                 rts
 
 * Costume colours that the scripts only remap on one actor, or that
 * vanish into the background (dream cloud, office carpet).
@@ -5303,20 +5311,7 @@ ApplicaPalCost   lda   IsZak
 :nero28          lda   #0
                  sta   ActPal+1,x
                  sta   ActPal+6,x
-:zak1            ldx   ActIdx
-                 cpx   #2
-                 bne   :8ok
-                 lda   TmpW                 ; office blacks: costume 1, or 30
-                 cmp   #1                   ; which the boot script uses with
-                 beq   :nero                ; Color(9,0). Identity here made
-                 cmp   #30                  ; the suit blue and ate the feet.
-                 beq   :nero
-                 cmp   #32
-                 bne   :8ok
-:nero            lda   #0
-                 sta   ActPal+16+1
-                 sta   ActPal+16+9
-                 sta   ActPal+16+14
+:zak1            anop
 :8ok             rep   #$20
                  mx    %00
                  rts
@@ -10314,6 +10309,7 @@ RidisegnaAttori  rep   #$30
                  sec
                  sbc   AggY
                  sta   BlkH
+                 jsr   ScuroFuori           ; outside the beam it is dark
                  jsr   SegnaRett
 :pross1          lda   ActIdx
                  clc
@@ -11574,49 +11570,255 @@ hActorOps        jsr   VOB1
 * The black is not laid over the room once it is drawn - that would
 * flicker - but inside the blit: every row is either copied or blacked,
 * in a single pass.
-PreparaBuio      stz   BuioOn
-                 stz   TorOn
+PreparaBuio      stz   BuioOn               ; the dark is in zpPix now (ScuroFuori)
+                 rts
+
+* TorciaModo - TorOn: the room light is off, the flashlight is on and has
+* a size. Then the room in zpPix is black outside the beam and the
+* characters are drawn over it, as ScummVM's front buffer: Zak with the
+* lighter is seen in his colours anywhere, the beam shows the cave.
+TorciaModo       stz   TorOn
+                 lda   RoomH
+                 beq   :no
                  lda   Vars+VO_LIGHTS
-                 and   #2
-                 bne   :fine                ; lights on: nothing to do
-                 lda   Vars+VO_LIGHTS
-                 and   #4
-                 beq   :fine                ; pitch dark: the room in
-                 lda   #1                   ; memory is already black
-                 sta   BuioOn
+                 and   #6
+                 cmp   #4
+                 bne   :no
                  lda   TorciaW
-                 beq   :fine
-                 lda   Vars+VO_EGO
-                 jsr   ActIndex
-                 bcs   :fine
-                 phx
-                 lda   ActX,x
-                 asl   a
-                 asl   a
-                 asl   a                    ; in pixels inside the room
-                 sec
-                 sbc   ScrollX              ; and on the screen
+                 beq   :no
+                 lda   #1
+                 sta   TorOn
+:no              rts
+
+* TorciaCalc - the beam where the pointer is, as drawFlashlight does for
+* Zak and Maniac: x on 8 pixels, y on 2, centred, kept on the screen.
+* TorX1/X2 and TorY1/Y2 in screen pixels and rows (RigaBuia's terms).
+TorciaCalc       PushPtr PuntoMou
+                 _GetMouse
+                 lda   PuntoMou+2
+                 and   #$FFF8
                  sec
                  sbc   TorMezzaW
-                 and   #$FFFE               ; on a whole byte
+                 bpl   :x0
+                 lda   #0
+:x0              sta   TorT
+                 clc
+                 adc   TorciaW
+                 cmp   #SCRPIX+1
+                 bcc   :xok
+                 lda   #SCRPIX
+                 sec
+                 sbc   TorciaW
+                 sta   TorT
+:xok             lda   TorT
                  sta   TorX1
                  clc
                  adc   TorciaW
                  sta   TorX2
-                 plx
-                 lda   ActY,x
-                 asl   a
-                 clc
-                 adc   #ROOMTOP
+                 lda   RoomH                ; the beam stays inside the room
+                 cmp   #ROOMROWS
+                 bcc   :h
+                 lda   #ROOMROWS
+:h               sta   TorH
+                 lda   PuntoMou
+                 sec
+                 sbc   #ROOMTOP
+                 bpl   :y0
+                 lda   #0
+:y0              and   #$FFFE
                  sec
                  sbc   TorMezzaH
+                 bpl   :y1
+                 lda   #0
+:y1              sta   TorT
+                 clc
+                 adc   TorciaH
+                 cmp   TorH
+                 bcc   :yok
+                 beq   :yok
+                 lda   TorH
+                 sec
+                 sbc   TorciaH
+                 bpl   :ypos
+                 lda   #0
+:ypos            sta   TorT
+:yok             lda   TorT
+                 clc
+                 adc   #ROOMTOP
                  sta   TorY1
                  clc
                  adc   TorciaH
                  sta   TorY2
+                 rts
+
+* ScuroFuori - black in zpPix the part of DstX/DstY/BlkW/BlkH (room
+* pixels and rows) that the beam does not light, rounded corners and
+* all (RigaBuia). Before the characters are drawn there.
+ScuroFuori       lda   TorOn
+                 bne   :c_e
+                 rts
+:c_e             lda   DstY
+                 sta   SfR
+                 clc
+                 adc   BlkH
+                 cmp   RoomH
+                 bcc   :b
+                 lda   RoomH
+:b               sta   SfFine
+                 lda   DstX
+                 lsr   a
+                 sta   SfX1
+                 lda   DstX
+                 clc
+                 adc   BlkW
+                 inc   a
+                 lsr   a
+                 cmp   Pitch
+                 bcc   :x2
+                 lda   Pitch
+:x2              sta   SfX2
+:riga            lda   SfR
+                 cmp   SfFine
+                 bcc   :ancora
+                 rts
+:ancora          clc
+                 adc   #ROOMTOP
+                 jsr   RigaBuia             ; the lit stretch, screen pixels
+                 lda   BuioL
+                 clc
+                 adc   ScrollX
+                 lsr   a
+                 sta   SfL
+                 lda   BuioR
+                 clc
+                 adc   ScrollX
+                 lsr   a
+                 sta   SfRr
+                 lda   SfR
+                 asl   a
+                 tax
+                 lda   RowOff,x
+                 sta   SfBase
+                 lda   SfL                  ; left of the light
+                 cmp   SfX2
+                 bcc   :m1
+                 lda   SfX2
+:m1              sta   SfE
+                 lda   SfX1
+                 jsr   SfNero
+                 lda   SfX2                 ; and right of it
+                 sta   SfE
+                 lda   SfRr
+                 cmp   SfX1
+                 bcs   :m2
+                 lda   SfX1
+:m2              jsr   SfNero
+                 inc   SfR
+                 bra   :riga
+
+* SfNero - bytes A to SfE (excluded) of the row at SfBase, black
+SfNero           cmp   SfE
+                 bcs   :no
+                 clc
+                 adc   SfBase
+                 tay
+                 lda   SfE
+                 clc
+                 adc   SfBase
+                 sta   SfE2
+                 sep   #$20
+                 mx    %10
+                 lda   #0
+:l               sta   [zpPix],y
+                 iny
+                 cpy   SfE2
+                 bcc   :l
+                 rep   #$20
+                 mx    %00
+:no              rts
+
+* TorciaMuovi - once a pass: if the pointer took the beam elsewhere, the
+* old square and the new one go back (room, objects, the dark outside the
+* new beam) and whoever stands there is drawn again.
+TorciaMuovi      jsr   TorciaModo
+                 lda   TorOn
+                 bne   :c_e
+                 stz   TorAOk
+                 rts
+:c_e             lda   Vars+VO_LIGHTS       ; lights just changed: the
+                 and   #6                   ; compose below will see to it
+                 cmp   BuioStato
+                 beq   :stato
+                 rts
+:stato           lda   TorAOk
+                 bne   :calc
+                 lda   #1                   ; no beam laid yet: compose
+                 sta   DaComporre
+                 rts
+:calc            jsr   TorciaCalc
+                 lda   TorX1
+                 clc
+                 adc   ScrollX
+                 sta   TorNX
+                 lda   TorY1
+                 sec
+                 sbc   #ROOMTOP
+                 sta   TorNY
+                 lda   TorNX
+                 cmp   TorAX
+                 bne   :cambia
+                 lda   TorNY
+                 cmp   TorAY
+                 bne   :cambia
+                 rts
+:cambia          lda   TorAX                ; where it was
+                 sta   DstX
+                 lda   TorAY
+                 sta   DstY
+                 jsr   TorciaRett
+                 lda   TorNX                ; where it is
+                 sta   DstX
+                 sta   TorAX
+                 lda   TorNY
+                 sta   DstY
+                 sta   TorAY
+                 jmp   TorciaRett
+
+TorciaRett       lda   TorciaW
+                 sta   BlkW
+                 lda   TorciaH
+                 sta   BlkH
+                 jsr   CopiaDstAgg
+                 jsr   CancRett
+                 jsr   RidisSeServe
+                 jsr   AggADst
+                 jsr   ScuroFuori
+                 jsr   SegnaRett
+                 lda   ActIdx
+                 pha
+                 lda   #$FFFE               ; nobody is excluded
+                 sta   ActIdx
+                 jsr   MarcaToccatiDaAgg
+                 pla
+                 sta   ActIdx
                  lda   #1
-                 sta   TorOn
-:fine            rts
+                 sta   ActDirty
+                 rts
+
+* AggADst - the square in AggX..AggB back into DstX/DstY/BlkW/BlkH
+AggADst          lda   AggX
+                 sta   DstX
+                 lda   AggY
+                 sta   DstY
+                 lda   AggR
+                 sec
+                 sbc   AggX
+                 sta   BlkW
+                 lda   AggB
+                 sec
+                 sbc   AggY
+                 sta   BlkH
+                 rts
 
 *=======================================================================
 * RigaBuia - for screen row A, from which pixel to which it is lit
@@ -13295,6 +13497,7 @@ AggiornaOggetto  lda   RoomH
                  sbc   AggY
                  sta   BlkH
                  jsr   SalvaRettObj         ; the object changed: zpObj follows
+                 jsr   ScuroFuori           ; and, in the beam's dark, zpPix not
                  jsr   SegnaRett
 :fine            rts
 
@@ -14753,7 +14956,8 @@ hLights          jsr   VOB1
                  lda   LuceA
                  sta   Vars+VO_LIGHTS
                  bra   :fine
-:torcia          lda   LuceA
+:torcia          stz   TorAOk               ; a new beam: lay it again
+                 lda   LuceA
                  asl   a
                  asl   a
                  asl   a
@@ -17681,7 +17885,28 @@ ComponiStanza    stz   DaComporre
                  jsr   CopiaBgPix
 :ogg             jsr   DrawObjects
 :attori          jsr   ObjFoto
-                 jsr   DrawActors
+                 jsr   TorciaModo           ; with the flashlight: black outside
+                 lda   TorOn                ; the beam before the characters
+                 beq   :disegna
+                 jsr   TorciaCalc
+                 stz   DstX
+                 stz   DstY
+                 lda   RoomW
+                 sta   BlkW
+                 lda   RoomH
+                 sta   BlkH
+                 jsr   ScuroFuori
+                 lda   TorX1
+                 clc
+                 adc   ScrollX
+                 sta   TorAX
+                 lda   TorY1
+                 sec
+                 sbc   #ROOMTOP
+                 sta   TorAY
+                 lda   #1
+                 sta   TorAOk
+:disegna         jsr   DrawActors
                  rts
 
 *=======================================================================
@@ -20426,6 +20651,22 @@ TorciaH          ds    2
 TorMezzaW        ds    2
 TorMezzaH        ds    2
 TorOn            ds    2
+TorAOk           ds    2      ; TorAX/TorAY hold the beam laid in zpPix
+TorAX            ds    2      ; (room pixels and rows)
+TorAY            ds    2
+TorNX            ds    2
+TorNY            ds    2
+TorT             ds    2
+TorH             ds    2
+SfR              ds    2      ; ScuroFuori
+SfFine           ds    2
+SfX1             ds    2
+SfX2             ds    2
+SfL              ds    2
+SfRr             ds    2
+SfBase           ds    2
+SfE              ds    2
+SfE2             ds    2
 TorX1            ds    2
 TorX2            ds    2
 TorY1            ds    2

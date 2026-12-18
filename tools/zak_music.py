@@ -376,9 +376,12 @@ def doc_fo(hz):
     return max(1, min(65535, fo))
 
 
-def pack_events(events, k0=None):
+def pack_events(events, k0=None, raw_noise=False):
     """4 bytes an event: delta ticks, voice/volume byte, DOC frequency.
-    Returns the bytes and the offset of the first event of the loop."""
+    Returns the bytes and the offset of the first event of the loop.
+    raw_noise: the white noise of the noise voice from pages 6-7 (bit 15
+    of the frequency), the PCjr's own hiss at full swing, for the effects
+    that are nothing but noise."""
     out = bytearray()
     prev = 0
     loop_off = 0
@@ -415,6 +418,8 @@ def pack_events(events, k0=None):
         else:
             ctl = 3 | (min(14, st[1] + 1) << 3) | (0x80 if st[2] == 2 else 0)   # a step softer
             fo = doc_fo(2 * PCJR_CLK / st[0])
+            if raw_noise and st[2] == 2:
+                fo |= 0x8000
         out += struct.pack('<BBH', dt, ctl, fo)
     return bytes(out), loop_off
 
@@ -550,12 +555,13 @@ def wave_block():
     """78 pages for DOC RAM $8000. The 2048-byte tables must sit on an
     8-page boundary (the DOC masks the page by the table size), so the
     256-byte waves come first: 0 soft lead square, 1 reed, 2 and 3 squares
-    with 3 and 2 harmonics, 4 sine, 5 triangle, 6-7 unused; then 8 white
+    with 3 and 2 harmonics, 4 sine, 5 triangle, 6-7 raw white noise (512
+    bytes, for the effects in RAW_NOISE); then 8 white
     noise, 16 periodic noise, 24 hat, 32 snare, 40 kick; then the 30 pages
     of the General MIDI timbres (midi_zmus.WAVE0 = 48)."""
     return (soft_square(4) + buzz_wave() + soft_square(3, 84, 1.3)
             + soft_square(2, 90, 1.0) + sine_wave() + triangle_wave()
-            + bytes([128]) * 512
+            + lfsr_wave(FB_WNOISE, n=512, amp=110, alpha=1.0)
             + lfsr_wave(FB_WNOISE) + lfsr_wave(FB_PNOISE)
             + drum_wave(1) + drum_wave(2) + drum_wave(3)
             + midi_zmus.timbre_waves())
@@ -600,6 +606,10 @@ TWEAK = {
     33: (1.5, 0, 1),
 }
 BUZZ = {33}                      # the kazoo: a reed-like wave, not a flute
+# Effects that are only noise: the doors (10, 11) and the squirrel (93).
+# Through the softened noise the music's drums use they came out a dull
+# puff 16 dB under the PCjr; the raw table gives them back their hiss.
+RAW_NOISE = {10, 11, 93}
 
 
 def tweak_events(n, ev, lp):
@@ -675,7 +685,6 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             import sample_zmus
             kind, path = samples[n]
             if kind == 'mute':               # a PCjr effect that did not survive the DOC
-                import struct
                 pk, loff = struct.pack('<BBH', 2, 5, 0), 0
                 lp = None
             elif kind == 'fire':
@@ -689,7 +698,7 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             pk, loff, ev = midi_theme(themes[n], ev)
             lp = None
         else:
-            pk, loff = pack_events(ev, lp)
+            pk, loff = pack_events(ev, lp, raw_noise=n in RAW_NOISE)
         if lp is None:
             ltick, loff = 0xFFFF, 0
         else:
