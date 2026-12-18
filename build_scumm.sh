@@ -138,7 +138,16 @@ if [ -d "$ZAK" ]; then
   fi
   # The doors (10, 11) and the squirrel (93) were silenced: through the music's
   # softened noise they were a dull puff. Now they play the raw noise (RAW_NOISE).
-  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE | tail -1
+  # The Amiga release's own samples, where its rooms are at hand (not in the
+  # repository, like the rest of the game's data): ScummVM's player_v2a.cpp
+  # says which sound is which. ZAK_AMIGA_SOUNDS chooses them.
+  AMIGA=""
+  ZAKAMIGA="${ZAKAMIGA:-$ROOT/private/data/ZakAmiga}"
+  if [ -d "$ZAKAMIGA" ]; then
+    echo "    Amiga samples from $ZAKAMIGA"
+    AMIGA="--amiga=$ZAKAMIGA:${ZAK_AMIGA_SOUNDS:-10,11,80,93}"
+  fi
+  python3 "$ROOT/tools/zak_music.py" "$ZAK" stage/ZAK/ZMUS $THEME $FIRE $AMIGA | tail -1
 else
   echo "==> no Zak folder at $ZAK - the disk goes out with /MM alone." >&2
   echo "    Zak's files go in through ZAK=<folder>, not as the argument:" >&2

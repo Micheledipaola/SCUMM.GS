@@ -278,6 +278,70 @@ def snore_breaths(path, ev, step=8):
     return bytes(ev_out), 0
 
 
+AMIGA_CLOCK = 3579545
+# One-shots go to $D000 (up to 4 KB), loops to $E000 (up to 8 KB): a door
+# slamming does not overwrite the fire that is burning.
+AMIGA_ONCE = (0xD0, 4096)
+AMIGA_LOOP = (0xE0, 8192)
+
+
+def amiga_step(vol, full):
+    """An Amiga volume (0..63) as a DOC volume step: 63 is step 3, and every
+    step down is about 1.7 dB, as VOLTAB goes."""
+    vol = max(1, min(63, vol))
+    return max(0, min(14, 3 + int(round(20 * np.log10(63.0 / vol) / 1.7))))
+
+
+def amiga_sound(blob, cls, args):
+    """One of ScummVM's simple V2A sounds (player_v2a.cpp) as ZMUS events:
+    Single, SingleLooped, MultiLooped, MultiLoopedDuration. Returns (bytes,
+    loop offset or None)."""
+    off, size = args[0], args[1]
+    smp = np.frombuffer(bytes(blob[off:off + size]), np.int8).astype(np.float64)
+    loop = cls in ('SingleLooped', 'MultiLooped')
+    if cls in ('Single', 'SingleLooped'):
+        chans = [(args[2], args[3])]
+        if cls == 'SingleLooped' and len(args) >= 6:          # a loop inside the sample
+            smp = smp[args[4]:args[4] + args[5]]
+    else:
+        chans = [(args[2], args[3]), (args[4], args[5])]
+    dur = args[6] if cls == 'MultiLoopedDuration' else None
+    page, most = AMIGA_LOOP if (loop or dur) else AMIGA_ONCE
+    n = len(smp)
+    t = 256
+    while t < min(n, most):
+        t *= 2
+    if loop or dur or n > t:            # a loop must fill its table exactly
+        scale = t / n
+        smp = signal.resample(smp, t)
+        n = t
+    else:
+        scale = 1.0
+    code = {256: 0, 512: 1, 1024: 2, 2048: 3, 4096: 4, 8192: 5}[t]
+    pcm = np.full(t, 128.0)
+    pcm[:n] = np.clip(np.round(smp), -127, 127) + 128
+    pcm = bytes(np.clip(pcm, 1, 255).astype(np.uint8))
+    ev = bytearray(upload_event(page, pcm))
+    wp = page - 0x80
+    hz0 = AMIGA_CLOCK / chans[0][0]
+    for osc in (0, 1):
+        per, vol = chans[osc] if len(chans) == 2 else chans[0]
+        fo = doc_fo(AMIGA_CLOCK / per * scale)
+        ev += note_event(osc, wp, code, fo, step=amiga_step(vol, len(chans) == 1))
+    if loop:
+        lo = len(ev)
+        ev += struct.pack('<BBH', 255, 7, 0)              # a pause, over and over
+        ev += struct.pack('<BBH', 255, 5, 0)              # (the end loops back to it)
+        return bytes(ev), lo
+    ticks = dur if dur else 1 + int(60 * size / hz0)
+    while ticks > 255:
+        ev += struct.pack('<BBH', 255, 7, 0)
+        ticks -= 255
+    ev += halt_event(0, ticks) + halt_event(1)
+    ev += struct.pack('<BBH', 2, 5, 0)
+    return bytes(ev), None
+
+
 def to_wav(path, out):
     x = load(path)
     with wave.open(out, 'wb') as w:

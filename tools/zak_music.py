@@ -690,6 +690,10 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             elif kind == 'fire':
                 pk, loff = sample_zmus.fire(path)
                 lp = 0
+            elif kind == 'amiga':            # path: (blob, ScummVM class, args)
+                pk, loff = sample_zmus.amiga_sound(*path)
+                lp = None if loff is None else 0
+                loff = loff or 0
             else:
                 pk, loff = sample_zmus.snore_breaths(path, ev)
                 lp = None
@@ -771,6 +775,35 @@ def render_wav(datadir, sound, path):
     w.close()
 
 
+AMIGA_SIMPLE = ('Single', 'SingleLooped', 'MultiLooped', 'MultiLoopedDuration')
+
+
+def amiga_samples(folder, wanted):
+    """Sound number -> (blob, class, args) for the simple V2A sounds asked
+    for, matched by CRC against tools/player_v2a.crc.txt (from ScummVM)."""
+    import re
+    import zlib
+    table = {}
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'player_v2a.crc.txt')).read()
+    for m in re.finditer(r'CRCToSound\(0x([0-9A-Fa-f]+),\s*V2A_Sound_(\w+)\(([^;]*)\)\);', src):
+        nums = [int(v, 0) for v in re.findall(r'0x[0-9A-Fa-f]+|\b\d+\b', m.group(3))]
+        table[int(m.group(1), 16)] = (m.group(2), nums)
+    ix = Index(folder)
+    out = {}
+    for n in wanted:
+        r, o = ix.sounds.rooms[n], ix.sounds.offsets[n]
+        f = ix.room_file(r)
+        size = struct.unpack_from('<H', f, o)[0]
+        blob = f[o:o + size]
+        crc = zlib.crc32(blob[0x0A:0x0A + struct.unpack_from('>H', blob, 8)[0]]) & 0xFFFFFFFF
+        cls, args = table.get(crc, (None, None))
+        if cls in AMIGA_SIMPLE:
+            out[n] = (blob, cls, args)
+        else:
+            print(f'  sound {n}: Amiga {cls or "unknown"}, kept as PCjr')
+    return out
+
+
 if __name__ == '__main__':
     a = sys.argv[1:]
     if len(a) >= 4 and a[2] == '--wav':
@@ -791,6 +824,13 @@ if __name__ == '__main__':
                 if x.startswith('--%s=' % kind):
                     n, path = x[len(kind) + 3:].split('=', 1)
                     samples[int(n)] = (kind, path)
+        # --amiga=DIR:10,11,80 - those sounds from the Amiga release's own
+        # samples, played the way ScummVM's player_v2a.cpp plays them
+        for x in a:
+            if x.startswith('--amiga='):
+                d, lst = x[8:].rsplit(':', 1)
+                for n, item in amiga_samples(d, [int(v) for v in lst.split(',')]).items():
+                    samples[n] = ('amiga', item)
         for x in a:
             if x.startswith('--mute='):
                 for n in x[7:].split(','):
