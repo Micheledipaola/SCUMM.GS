@@ -53,12 +53,17 @@ What works on Zak today, beyond the shared V2 core:
 - Apartment doorway (room 3): the character is cut by the door frame on the way
   down the stairs, and walks out into the street
 - Credits verb lines long enough for Zak's text; hover highlight on those lines
+- Zak's sound from the Amiga release when its files are there
+  (`ZAKAMIGA`): every effect and the eight music tracks, main titles
+  included. `tools/v2a_special.py` and `tools/v2a_music.py` port ScummVM's
+  `player_v2a` frame by frame into ZMUS events for the DOC; the music keeps
+  the PCjr score's music-timer events the title scripts wait on
 - D-key debug line for Zak: room and actors (`id:cost@x,ye…f…`)
 - A string's codes four to six stand for what a variable holds — a number, a
   verb's name, the name of an object or a character — so the phone company's
   bill reads "You owe $1138" and not "You owe $"
 
-Still open on Zak: music (only Amiga SFX banks are packed), further room and
+Still open on Zak: further room and
 costume polish as playthrough finds them, and anything that would need a
 global engine change without an `IsZak` guard. Later SCUMM games — Monkey Island
 and on — are a different engine, V5, and will most likely not even load.

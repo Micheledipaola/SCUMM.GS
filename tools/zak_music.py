@@ -634,6 +634,19 @@ def tweak_events(n, ev, lp):
     return out, lp
 
 
+def amiga_timers(ev, path):
+    """The music-timer events of the PCjr score (the main titles wait on
+    them), squeezed as for a MIDI theme so the last one falls near the end
+    of the Amiga score."""
+    import v2a_music
+    tm = [(t, st) for t, v, st in ev if v == 4 and t < 160 * OUT_HZ]
+    if len(tm) < 3:
+        return [(t, st & 0xFFFF) for t, st in tm]
+    _, _, length, _ = v2a_music.run(bytes(path[0]), path[2])
+    scale = length * 0.97 / (tm[-1][0] + 3 * OUT_HZ)
+    return [(int(round(t * scale)), st & 0xFFFF) for t, st in tm]
+
+
 def midi_theme(path, ev):
     """A MIDI file in place of sound n. The game's own score keeps one
     thing worth keeping: the music-timer events its scripts wait for (a
@@ -673,6 +686,7 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
         want = {n: it for n, it in amiga.items() if it[1] in AMIGA_SIMPLE and
                 (n in AMIGA_BANK or sample_zmus.amiga_table(*it, 8192)['size'] <= 2048)}
         bank, loader = sample_zmus.amiga_bank(want)
+    music_pages = any(it[1] == 'Music' for it in amiga.values())
     for n in range(nsnd):
         blob = sound_blob(ix, n, cache)
         if blob is None or (only is not None and n not in only):
@@ -705,7 +719,10 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
                 # drawer, 68, hummed on for ever).
                 cut = None if lp is not None or not ended else max(1, ev[-1][0])
                 cut = AMIGA_CUT.get(n, cut)
-                if path[1] not in AMIGA_SIMPLE:      # a little program: v2a_special
+                if path[1] == 'Music':               # a score: v2a_music
+                    import v2a_music
+                    pk, loff, ln = v2a_music.compile(path[0], path[2], amiga_timers(ev, path))
+                elif path[1] not in AMIGA_SIMPLE:    # a little program: v2a_special
                     import v2a_special
                     pk, loff = v2a_special.compile(*path, cut=cut)
                 elif n in bank:
@@ -723,6 +740,11 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             lp = None
         else:
             pk, loff = pack_events(ev, lp, raw_noise=n in RAW_NOISE)
+            if music_pages and any(v == 6 for _, v, _ in ev):
+                # the Amiga music writes over the drum pages: put them back
+                import sample_zmus
+                up = sample_zmus.upload_event(0x98, waves[24 * 256:48 * 256])
+                pk, loff = up + pk, loff + len(up)
         if lp is None:
             ltick, loff = 0xFFFF, 0
         else:
@@ -824,6 +846,8 @@ def amiga_samples(folder, wanted):
         if st:                                     # the typewriter's durations
             nums.append([int(h, 16) for h in re.findall(r'\\x([0-9A-Fa-f]{2})', st.group(1))])
             nums.append('true' in rest.split('"')[-1])
+        if m.group(2) == 'Music':                  # and whether it loops
+            nums.append('true' in rest)
         table[int(m.group(1), 16)] = (m.group(2), nums)
     ix = Index(folder)
     out = {}
@@ -841,7 +865,7 @@ def amiga_samples(folder, wanted):
         crc = zlib.crc32(blob[0x0A:0x0A + struct.unpack_from('>H', blob, 8)[0]]) & 0xFFFFFFFF
         cls, args = table.get(crc, (None, None))
         import v2a_special
-        if cls in AMIGA_SIMPLE or cls in v2a_special.CLASSES:
+        if cls in AMIGA_SIMPLE or cls in v2a_special.CLASSES or cls == 'Music':
             out[n] = (blob, cls, args)
         else:
             print(f'  sound {n}: Amiga {cls or "unknown"}, kept as PCjr')
