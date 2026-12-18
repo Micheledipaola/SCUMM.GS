@@ -484,7 +484,7 @@ UPLOAD_PAGE = 0xCA                       # pulses and triangle at DOC $CA00-$D..
 KLIST = [1, 2, 3, 5, 8, 13, 24]          # harmonics, fewer for higher notes
 ALIAS_HZ = 6000.0                        # harmonics above this would alias
 GAIN = 0.55                              # all NES channels, against the DOC
-CH_GAIN = [1.0, 1.0, 2.0, 0.55]          # pulse, pulse, triangle, noise: the mixer's weights (triangle up after listening)
+CH_GAIN = [1.0, 1.0, 2.52, 0.55]         # pulse, pulse, triangle, noise: the mixer's weights (triangle up after listening, then 2 dB more)
 VOLTAB = [150, 122, 100, 82, 67, 55, 45, 37, 30, 25, 20, 16, 13, 11, 8]
 TRI_DUTY = [-8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7,
             7, 6, 5, 4, 3, 2, 1, 0, -1, -2, -3, -4, -5, -6, -7, -8]
@@ -588,7 +588,7 @@ def vol_bytes(osc, v):
 DRUM_PAGE = {1: 24, 2: 32, 3: 40}         # hat, snare, kick
 DRUM_CODE = 3                             # 256 << 3 = 2048
 DRUM_MAX_FRAMES = 40
-DRUM_GAIN = 1.45                          # up a little after listening: the samples decay on their own
+DRUM_GAIN = 1.83                          # up after listening (2 dB more on 18 Dec): the samples decay on their own
 
 
 def drum_of_period(p):

@@ -682,7 +682,7 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
                 pk, loff = sample_zmus.fire(path)
                 lp = 0
             else:
-                pk, loff = sample_zmus.snore(path, ev[-1][0])
+                pk, loff = sample_zmus.snore_breaths(path, ev)
                 lp = None
             ev = [(0, 5, None)]
         elif themes and n in themes:

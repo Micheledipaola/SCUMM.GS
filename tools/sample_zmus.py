@@ -184,6 +184,100 @@ def snore(path, ticks, step=8):
     return bytes(ev), 0
 
 
+def breaths(x):
+    """The loud stretches of a snore recording, in seconds: in, out, in..."""
+    hop = SRC_HZ // 50
+    env = np.array([np.sqrt(np.mean(x[i:i + hop] ** 2))
+                    for i in range(0, len(x) - hop, hop)])
+    env /= env.max()
+    loud = env > 0.06
+    segs, i = [], 0
+    while i < len(loud):
+        if loud[i]:
+            j = i
+            while j < len(loud) and loud[j:j + 6].any():   # gaps under 0.1 s stay inside
+                j += 1
+            if j - i > 20:
+                segs.append((i * hop / SRC_HZ, j * hop / SRC_HZ))
+            i = j
+        else:
+            i += 1
+    return segs
+
+
+def pcjr_slots(ev):
+    """Where the PCjr snore breathes in and out: (tick, ticks, 'in'/'out').
+    Breathing in is the low rattle on the tone channel, out the high hiss."""
+    slots, per, cur, t0 = [], None, None, 0
+    last = ev[-1][0]
+    ei = 0
+    for t in range(last + 1):
+        while ei < len(ev) and ev[ei][0] == t:
+            _, ch, v = ev[ei]
+            ei += 1
+            if ch == 0 and isinstance(v, tuple):
+                per = v[0]
+        kind = None if per is None else ('in' if per > 300 else 'out')
+        if kind != cur:
+            if cur is not None:
+                slots.append((t0, t - t0, cur))
+            cur, t0 = kind, t
+    slots.append((t0, last + 1 - t0, cur))
+    return [s for s in slots if s[2] is not None]
+
+
+def snore_breaths(path, ev, step=8):
+    """The PCjr snore's breaths, each one replaced by one from the recording,
+    starting where the PCjr one starts and never running past it. Every
+    breath is loaded into the same 8 KB table when its turn comes (the
+    sample space is $D000-$FFFF, and an 8 KB table sits at $E000 only)."""
+    x = load(path)
+    segs = breaths(x)
+    ins, outs = segs[0::2], segs[1::2]
+    gain = 110 / (np.percentile(np.abs(x), 99.9) + 1e-9)   # one gain: in stays louder than out
+    size, code, page = 8192, 5, 0xE0
+    wp = page - 0x80
+    ev_out = bytearray()
+    now = 0
+    used = {'in': 0, 'out': 0}
+
+    def wait(ticks):
+        nonlocal ev_out
+        while ticks > 255:
+            ev_out += struct.pack('<BBH', 255, 7, 0)
+            ticks -= 255
+        return ticks
+
+    for t, dur, kind in pcjr_slots(ev):
+        pool = ins if kind == 'in' else outs
+        a, b = pool[used[kind] % len(pool)]
+        used[kind] += 1
+        secs = min(b - a, dur / 60.0)
+        fo = doc_fo(min(8000.0, size / (secs + 0.05)))
+        hz = fo * DOC_DIV / 32.0
+        seg = x[int(a * SRC_HZ):int((a + secs) * SRC_HZ)]
+        n = int(len(seg) * hz / SRC_HZ)
+        seg = signal.resample(seg, n)
+        fade = min(n // 4, int(0.08 * hz))
+        seg[-fade:] *= np.linspace(1, 0, fade)
+        out = np.zeros(size)
+        out[:n] = np.clip(seg * gain, -127, 127)
+        rng = np.random.default_rng(len(ev_out))
+        out[:n] += rng.uniform(-0.5, 0.5, n) + rng.uniform(-0.5, 0.5, n)
+        pcm = bytes(np.clip(np.round(out) + 128, 1, 255).astype(np.uint8))
+        d = wait(t - now)
+        ev_out += struct.pack('<BBH', d, 7, 0) if d else b''
+        ev_out += upload_event(page, pcm)
+        ev_out += note_event(0, wp, code, fo, step=step)
+        ev_out += note_event(1, wp, code, fo, step=step)
+        play = min(dur, int(n / hz * 60) + 1)
+        d = wait(play)
+        ev_out += halt_event(0, d) + halt_event(1)
+        now = t + play
+    ev_out += struct.pack('<BBH', 2, 5, 0)
+    return bytes(ev_out), 0
+
+
 def to_wav(path, out):
     x = load(path)
     with wave.open(out, 'wb') as w:

@@ -9916,7 +9916,8 @@ AvviaCamminoQui  lda   CurRoom
 ProssimaTappa    lda   IsZak
                  beq   :mm
                  brl   :zak
-:mm              ldx   ActIdx
+:mm              stz   TappaGiri
+                 ldx   ActIdx
                  lda   ActUltima,x
                  beq   :mmav
                  brl   :finita
@@ -9956,28 +9957,57 @@ ProssimaTappa    lda   IsZak
                  sta   ActUltima,x
                  stz   ActErr,x
                  brl   :controlla
+* Two legs, as the reference's p2/p3: to the edge of this box facing the
+* next one, then one step into the next. Heading from the edge straight
+* for the gate after that cut the corner between two boxes that do not
+* touch (a row of air under the stairs); and a kid already standing on
+* that edge got dest = here, which fell through to walking straight at
+* the goal, across everything.
 :mmcross         ldx   ActIdx
                  lda   ActX,x
                  sta   BoxQx
                  lda   ActY,x
                  sta   BoxQy
-                 lda   BoxProx
+                 lda   BoxProx              ; the next box's point nearest us
                  jsr   PuntoNellaCasella
                  lda   BoxCx
+                 sta   TappaPx
                  sta   BoxQx
                  lda   BoxCy
+                 sta   TappaPy
                  sta   BoxQy
                  ldx   ActIdx
-                 lda   ActBox,x
+                 lda   ActBox,x             ; and this box's point nearest that
                  jsr   PuntoNellaCasella
                  ldx   ActIdx
+                 stz   ActErr,x
                  lda   BoxCx
+                 cmp   ActX,x
+                 bne   :mmbordo
+                 lda   BoxCy
+                 cmp   ActY,x
+                 bne   :mmbordo
+                 lda   TappaPx              ; on the edge already: step in
+                 sta   ActDstX,x
+                 lda   TappaPy
+                 sta   ActDstY,x
+                 lda   BoxProx
+                 sta   ActBox,x
+                 lda   TappaPx
+                 cmp   ActX,x
+                 bne   :mmctrl
+                 lda   TappaPy
+                 cmp   ActY,x
+                 bne   :mmctrl
+                 inc   TappaGiri            ; in both boxes at once: on to
+                 lda   TappaGiri            ; the one after, a box at most
+                 cmp   NumBox               ; each time round
+                 bcs   :mmctrl
+                 brl   :mmav
+:mmbordo         lda   BoxCx
                  sta   ActDstX,x
                  lda   BoxCy
                  sta   ActDstY,x
-                 lda   BoxProx              ; MM: already across, as before
-                 sta   ActBox,x
-                 stz   ActErr,x
 :mmctrl          ldx   ActIdx
                  lda   ActDstX,x
                  cmp   ActX,x
@@ -20541,6 +20571,9 @@ BoxDa            ds    2
 BoxA             ds    2
 BoxMat           ds    2
 BoxProx          ds    2
+TappaPx          ds    2      ; ProssimaTappa: the point one step into the next box
+TappaPy          ds    2
+TappaGiri        ds    2      ; boxes crossed without moving, this call
 EgoObj           ds    2
 EgoStanza        ds    2
 EgoAndX          ds    2
