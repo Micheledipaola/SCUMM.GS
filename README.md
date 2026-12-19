@@ -57,7 +57,11 @@ What works on Zak today, beyond the shared V2 core:
   (`ZAKAMIGA`): every effect and the eight music tracks, main titles
   included. `tools/v2a_special.py` and `tools/v2a_music.py` port ScummVM's
   `player_v2a` frame by frame into ZMUS events for the DOC; the music keeps
-  the PCjr score's music-timer events the title scripts wait on
+  the PCjr score's music-timer events the title scripts wait on, and plays
+  in a lane of its own beside the effects, as on the Amiga (the PCjr
+  player has one sound at a time)
+- Maniac's door creaks when it opens, from a recording (`music/DOOR.mp3`,
+  not in the repository), added at the end of the last SFX bank
 - D-key debug line for Zak: room and actors (`id:cost@x,ye…f…`)
 - A string's codes four to six stand for what a variable holds — a number, a
   verb's name, the name of an object or a character — so the phone company's

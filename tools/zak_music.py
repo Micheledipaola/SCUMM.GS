@@ -16,7 +16,8 @@ File ZMUS (little endian):
     +0   'ZMUS'
     +4   word   how many sounds the game has
     +6   table of 128 slots, 16 bytes a slot: long offset, long length (0 = no sound),
-                                 byte priority, byte restartable,
+                                 byte priority, byte restartable (bit 7: an
+                                      Amiga score, which plays in a lane of its own),
                                  word loop tick ($FFFF = plays once),
                                  long loop offset (into the events)
     then 4352 bytes of waves for DOC RAM $8000 (17 pages: a square wave,
@@ -749,7 +750,11 @@ def build(datadir, out, verbose=True, only=None, tweak=True, themes=None,
             ltick, loff = 0xFFFF, 0
         else:
             ltick = lp
-        table.append((hdr + len(body), len(pk), blob[4], blob[5], ltick, loff))
+        # bit 7 of "restart": an Amiga score, which the engine plays in a
+        # lane of its own beside the effects, as the Amiga does
+        lane = 0x80 if samples and samples.get(n, (None,))[0] == 'amiga' \
+            and samples[n][1][1] == 'Music' else 0
+        table.append((hdr + len(body), len(pk), blob[4], blob[5] | lane, ltick, loff))
         body += pk
         stats.append((n, len(ev), len(pk), ev[-1][0] / OUT_HZ, ended, lp))
     if loader:                           # slot 127: the bank, loaded at start

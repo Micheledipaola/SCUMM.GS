@@ -177,6 +177,30 @@ def _synth_door(close=False):
     return _pad_page(bytes(out))
 
 
+DOOR_HZ = 10000      # the recorded creak plays at this rate
+DOOR_MP3 = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'music', 'DOOR.mp3')
+
+
+def _door_sample(path=DOOR_MP3, most=1.3):
+    """A recorded door creak (music/DOOR.mp3, not in the repository) for the
+    door that opens, or None. Silence trimmed, a short fade, peak at 110."""
+    if not os.path.exists(path):
+        return None
+    import subprocess
+    import numpy as np
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', path, '-ac', '1',
+                          '-ar', str(DOOR_HZ), '-f', 'f32le', '-'],
+                         capture_output=True, check=True).stdout
+    x = np.frombuffer(raw, '<f4').astype(np.float64)
+    loud = np.nonzero(np.abs(x) > 0.02 * np.abs(x).max())[0]
+    x = x[loud[0]:loud[-1] + 1][:int(most * DOOR_HZ)]
+    fade = min(len(x), DOOR_HZ // 10)
+    x[-fade:] *= np.linspace(1, 0, fade)
+    x = x / np.abs(x).max() * 110
+    b = np.clip(np.round(x) + 128, 1, 255).astype(np.uint8)
+    return _pad_page(bytes(b))
+
+
 def _synth_beep(cycles=24, n=512):
     """A short tone. More cycles = higher note at the same playback rate."""
     out = bytearray(n)
@@ -228,6 +252,7 @@ def pack_folder(folder, dest):
     entries = [(0, 0, 0, 0, 0, 0)] * NSND
     banks = [bytearray()]
     n_ok = n_skip = n_miss = 0
+    late = None
     for i in range(min(NSND, len(idx.sounds))):
         blob = sound_blob(idx, i)
         if not blob:
@@ -242,7 +267,16 @@ def pack_folder(folder, dest):
             continue
         crc = _crc32_scumm(blob[0x0A:0x0A + crclen])
         rec = table.get(crc)
-        if i in (8, 9):
+        if i == 8 and _door_sample():
+            # a door that opens creaks: the recording goes in last, at the
+            # end of the last bank, so every other sound keeps its bank and
+            # page (moving them left Maniac silent on the machine)
+            late = (i, _door_sample(), round(BASE_FREQ / DOOR_HZ), 0x38)
+            wave = _synth_door()              # keeps its place in bank 0
+            kind = 'once'
+            period = 0x01A8
+            vol = 0x38
+        elif i in (8, 9):
             wave = _synth_door(close=(i == 9))
             kind = 'once'
             period = 0x0240 if i == 9 else 0x01A8
@@ -297,6 +331,18 @@ def pack_folder(folder, dest):
         tag = 'door' if i in (8, 9) else kind
         print(f'  sound {i:3d} {tag:4s} {len(wave):5d} B  bank={bank} page={page}'
               f'  period=${period:04X} vol={vol}')
+    if late:
+        i, wave, period, vol = late
+        if len(banks[-1]) + len(wave) > BANK:
+            banks.append(bytearray())
+        page = len(banks[-1]) // 256
+        bank = len(banks) - 1
+        banks[-1].extend(wave)
+        entries[i] = (_freq_offset(period), len(wave) // 256, 0,
+                      ((vol << 2) | (vol >> 4)) & 0xFF, bank, page)
+        n_ok += 1
+        print(f'  sound {i:3d} door {len(wave):5d} B  bank={bank} page={page}'
+              f'  period=${period:04X} vol={vol}  (recorded, last)')
     hdr = bytearray(b'GSFX')
     hdr += struct.pack('<H', NSND)
     hdr += struct.pack('<H', n_ok)

@@ -285,6 +285,22 @@ AMIGA_ONCE = (0xD0, 4096)
 AMIGA_LOOP = (0xE0, 8192)
 
 
+# The Amiga effects, louder still after listening: 3.5 dB over volume step 1
+# (122), past the top of the step table, so they go as a DOC volume byte.
+AMIGA_FULL = int(round(122 * 10 ** (3.5 / 20)))
+
+
+def amiga_byte(vol):
+    """An Amiga volume (0..63) as the DOC volume byte."""
+    return max(0, min(255, int(round(AMIGA_FULL * max(0, min(63, vol)) / 63.0))))
+
+
+def vol_event(osc, v, delta=0):
+    """Extra voice `osc` gets DOC volume byte `v` (mode 4)."""
+    return struct.pack('<BBH', delta, 7 | 0x80 | ((v >> 4) << 3),
+                       osc | ((v & 15) << 4) | (4 << 8))
+
+
 def amiga_step(vol, full):
     """An Amiga volume (0..63) as a DOC volume step: 63 is step 1 (it was 3,
     two steps up after listening), and every step down is about 1.7 dB, as
@@ -337,6 +353,7 @@ def amiga_events(tab, page, upload, cut=None):
         per, vol = chans[osc] if len(chans) == 2 else chans[0]
         fo = doc_fo(AMIGA_CLOCK / per * tab['scale'])
         ev += note_event(osc, wp, tab['code'], fo, step=amiga_step(vol, len(chans) == 1))
+        ev += vol_event(osc, amiga_byte(vol))
     if tab['loop']:
         lo = len(ev)
         ev += struct.pack('<BBH', 255, 7, 0)              # a pause, over and over

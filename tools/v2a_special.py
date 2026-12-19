@@ -27,7 +27,7 @@ from scipy import signal
 import sample_zmus as S
 
 BASE = 3579545
-VOL_FULL = 122          # DOC volume byte for Amiga volume 63: step 1 (ZmVolTab), as the simple sounds
+VOL_FULL = S.AMIGA_FULL  # DOC volume byte for Amiga volume 63, as the simple sounds
 TMAX = 60 * 120         # two minutes: a sound still going then is a loop
 
 

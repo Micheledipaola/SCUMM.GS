@@ -2528,7 +2528,15 @@ PlayOra          jsr   StopSfx
 :due             lda   #2
                  bra   :corto
 :lunghi          lda   SndWant
-                 cmp   #57                  ; impact: the body is at the end
+                 cmp   #8                   ; the door that opens: a recorded
+                 bne   :nonporta            ; creak, whole, from a 16K buffer
+                 lda   FFPages
+                 and   #$00FF
+                 cmp   #65
+                 bcc   :corto
+                 lda   #64
+                 bra   :corto
+:nonporta        cmp   #57                  ; impact: the body is at the end
                  beq   :coda
                  cmp   #56
                  beq   :coda                ; swoosh: tail of the sample, once
@@ -2561,6 +2569,14 @@ PlayOra          jsr   StopSfx
                  sta   FFBuf
                  lda   #$2000
                  sta   FFDoc
+                 lda   SndWant
+                 cmp   #8
+                 bne   :buf
+                 lda   #$0006               ; 16K at $4000: no refill, no IRQ
+                 sta   FFBuf
+                 lda   #$4000
+                 sta   FFDoc
+:buf             anop
                  lda   SndVol
                  ldx   SfxLvl
                  jsr   ScaleVol
@@ -3535,6 +3551,10 @@ ZMSMALL          =     1500                 ; the longest sound that is kept
 LoadZMus         stz   ZmOn
                  stz   ZmCur
                  stz   ZmNext
+                 stz   LaneOK
+                 stz   ZmLane
+                 stz   MuCur
+                 stz   MuNext
                  lda   SndOn
                  bne   :doc
                  rts
@@ -3591,7 +3611,8 @@ LoadZMus         stz   ZmOn
                  sta   ZmCacheBase
                  lda   BlockHi
                  sta   ZmCacheBase+2
-:nocache         lda   #2                   ; offset 0 means "not cached"
+:nocache         jsr   ZmLaneBuf
+                 lda   #2                   ; offset 0 means "not cached"
                  sta   ZmCacheUsed
                  ldx   #254
 :clr             stz   ZmCacheOff,x
@@ -3724,8 +3745,72 @@ ZmRest           beq   :nessuno
                  iny
                  iny
                  lda   [zpMusI],y
-                 and   #$00FF
+                 and   #$007F               ; bit 7: the music lane
 :nessuno         rts
+
+* ZmLaneOf - A = sound (1-127). Carry set if it plays in the music lane:
+* an Amiga score, which goes on beside the effects as on the Amiga.
+ZmLaneOf         ldx   LaneOK
+                 beq   :no
+                 jsr   ZmEntry
+                 tya
+                 clc
+                 adc   #9
+                 tay
+                 lda   [zpMusI],y
+                 and   #$0080
+                 beq   :no
+                 sec
+                 rts
+:no              clc
+                 rts
+
+* ZmSwap - the playing sound's state and the music lane's change places.
+* Only with ZmLock up, or inside the beat.
+ZmSwap           lda   ZmCur
+                 ldx   MuCur
+                 sta   MuCur
+                 stx   ZmCur
+                 lda   ZmNext
+                 ldx   MuNext
+                 sta   MuNext
+                 stx   ZmNext
+                 lda   ZmPtr
+                 ldx   MuPtr
+                 sta   MuPtr
+                 stx   ZmPtr
+                 lda   ZmWait
+                 ldx   MuWait
+                 sta   MuWait
+                 stx   ZmWait
+                 lda   ZmLoopT
+                 ldx   MuLoopT
+                 sta   MuLoopT
+                 stx   ZmLoopT
+                 lda   ZmLoopOff
+                 ldx   MuLoopOff
+                 sta   MuLoopOff
+                 stx   ZmLoopOff
+                 lda   zpMus
+                 ldx   MuMus
+                 sta   MuMus
+                 stx   zpMus
+                 lda   zpMus+2
+                 ldx   MuMus+2
+                 sta   MuMus+2
+                 stx   zpMus+2
+                 lda   ZmBufBase
+                 ldx   MuBuf
+                 sta   MuBuf
+                 stx   ZmBufBase
+                 lda   ZmBufBase+2
+                 ldx   MuBuf+2
+                 sta   MuBuf+2
+                 stx   ZmBufBase+2
+                 lda   ZmLane
+                 eor   #1
+                 sta   ZmLane
+                 rts
 
 * ZmStart - A = sound to start. Carry set: the game has no such sound.
 ZmStart          inc   ZmLock                 ; the beat leaves the score alone
@@ -3749,7 +3834,19 @@ ZmStart0         sta   ZmNew
                  iny
                  lda   [zpMusI],y           ; length: none = no such sound
                  beq   :niente
+                 lda   ZmLane               ; music goes in its own lane
+                 bne   :prio
                  lda   ZmNew
+                 jsr   ZmLaneOf
+                 bcc   :prio
+                 jsr   ZmSwap
+                 lda   ZmNew
+                 jsr   ZmStart0             ; the same, in the music lane
+                 php
+                 jsr   ZmSwap
+                 plp
+                 rts
+:prio            lda   ZmNew
                  jsr   ZmPrio
                  sta   ZmPrN
                  lda   ZmNext
@@ -3870,8 +3967,12 @@ ZmChain          sta   ZmId
                  lda   ZmId
                  sta   ZmCur
                  stz   ZmMiss               ; the score starts when it is loaded
-                 stz   Vars+VO_MUSTIMER     ; a new sound starts its timer at 0
-                 clc
+                 lda   LaneOK               ; with a music lane, an effect
+                 beq   :tz                  ; leaves the music timer alone
+                 lda   ZmLane
+                 beq   :notz
+:tz              stz   Vars+VO_MUSTIMER     ; a new sound starts its timer at 0
+:notz            clc
                  rts
 
 * ZmKeep - the sound just read (ZmId, ReadCount bytes at zpMus) goes into
@@ -3918,6 +4019,44 @@ ZmKeep           lda   ReadCount
                  sta   zpMus+2
 :fine            rts
 
+* ZmLaneBuf - a ZMUS with Amiga scores (slots with bit 7 of "restart")
+* gets a second buffer, and with it the music lane.
+ZmLaneBuf        lda   #1
+:cerca           pha
+                 jsr   ZmEntry
+                 iny
+                 iny
+                 iny
+                 iny
+                 lda   [zpMusI],y           ; a sound there
+                 beq   :salta
+                 tya
+                 clc
+                 adc   #5
+                 tay
+                 lda   [zpMusI],y
+                 and   #$0080
+                 bne   :trovato
+:salta           pla
+                 inc   a
+                 cmp   #128
+                 bcc   :cerca
+                 rts
+:trovato         pla
+                 PushLong #ZMBUF
+                 PushWord #$C010            ; not across a bank, as ZMBUF
+                 jsr   GetBlock
+                 bcs   :no
+                 lda   BlockLo
+                 sta   MuBuf
+                 sta   MuMus
+                 lda   BlockHi
+                 sta   MuBuf+2
+                 sta   MuMus+2
+                 lda   #1
+                 sta   LaneOK
+:no              rts
+
 ZmBufBase        ds    4
 ZmCacheBase      ds    4
 ZmCacheUsed      ds    2
@@ -3929,7 +4068,18 @@ ZmStop           inc   ZmLock
                  dec   ZmLock
                  rts
 
-ZmStop0          cmp   ZmNext
+ZmStop0          pha
+                 jsr   ZmStopL
+                 lda   LaneOK
+                 beq   :una
+                 jsr   ZmSwap
+                 lda   1,s
+                 jsr   ZmStopL
+                 jsr   ZmSwap
+:una             pla
+                 rts
+
+ZmStopL          cmp   ZmNext
                  bne   :cur
                  stz   ZmNext
 :cur             cmp   ZmCur
@@ -3943,6 +4093,13 @@ ZmStopAll        inc   ZmLock
                  stz   ZmNext
                  stz   ZmCur
                  jsr   ZmHaltAll
+                 lda   LaneOK
+                 beq   :fine
+                 jsr   ZmSwap
+                 stz   ZmNext
+                 stz   ZmCur
+                 jsr   ZmHaltAll
+                 jsr   ZmSwap
 :fine            dec   ZmLock
                  rts
 
@@ -3960,8 +4117,18 @@ ZmFine           jsr   ZmHaltAll
 * ZmKick - main loop: a sound that was waiting starts once the one playing
 * has ended (the beat cannot read the file).
 ZmKick           lda   ZmOn
-                 beq   :fine
-                 lda   ZmCur
+                 beq   :ok
+                 jsr   ZmKickL
+                 lda   LaneOK
+                 beq   :ok
+                 inc   ZmLock
+                 jsr   ZmSwap
+                 jsr   ZmKickL
+                 jsr   ZmSwap
+                 dec   ZmLock
+:ok              rts
+
+ZmKickL          lda   ZmCur
                  bne   :fine
                  lda   ZmNext
                  beq   :fine
@@ -3978,6 +4145,12 @@ ZmIsRun          beq   :no
                  beq   :si
                  cmp   ZmNext
                  beq   :si
+                 ldx   LaneOK
+                 beq   :no
+                 cmp   MuCur
+                 beq   :si
+                 cmp   MuNext
+                 beq   :si
 :no              lda   #0
                  rts
 :si              lda   #1
@@ -3986,14 +4159,24 @@ ZmIsRun          beq   :no
 * Once a frame: bring the clock on and fire what is due.
 ZmTick           lda   ZmOn
                  beq   :out
-                 lda   ZmCur
-                 beq   :out
                  lda   Elapsed
                  beq   :out                 ; busy loop: do not eat the score
                  cmp   #31
                  bcc   :go
                  lda   #30                  ; real time up to half a second
-:go              jmp   ZmAdv
+:go              sta   ZmTk
+                 lda   ZmCur
+                 beq   :mu
+                 lda   ZmTk
+                 jsr   ZmAdv
+:mu              lda   MuCur
+                 beq   :out
+                 inc   ZmLock
+                 jsr   ZmSwap
+                 lda   ZmTk
+                 jsr   ZmAdv
+                 jsr   ZmSwap
+                 dec   ZmLock
 :out             rts
 
 * ZmAdv - A ticks have gone by: bring the score on and fire what is due.
@@ -4165,6 +4348,21 @@ ZmVoice          lda   ZmCtl
 
 ZmHaltAll        lda   ZmOn
                  beq   :fine
+                 lda   #0                   ; extra voices: all of them,
+                 ldx   #32                  ; or with a music lane 0-7 for
+                 ldy   LaneOK               ; the effects and 8-15 for it
+                 beq   :tutte
+                 ldx   #16
+                 ldy   ZmLane
+                 beq   :tutte
+                 lda   #16
+                 ldx   #32
+                 sta   ZmHx0
+                 stx   ZmHx1
+                 tax
+                 bra   :ex
+:tutte           sta   ZmHx0
+                 stx   ZmHx1
                  ldx   #0
 :lp              phx
                  jsr   ZmHaltV
@@ -4173,7 +4371,7 @@ ZmHaltAll        lda   ZmOn
                  inx
                  cpx   #8
                  bcc   :lp
-                 ldx   #0
+                 ldx   ZmHx0
 :ex              lda   ZxRun,x
                  beq   :nx
                  phx
@@ -4184,7 +4382,7 @@ ZmHaltAll        lda   ZmOn
                  plx
 :nx              inx
                  inx
-                 cpx   #32
+                 cpx   ZmHx1
                  bcc   :ex
 :fine            rts
 
@@ -4204,6 +4402,19 @@ ZmHaltV          lda   ZmRun,x
 
 ZmDrumC         ds    2
 ZmLock           ds    2      ; main loop is changing the score
+LaneOK           ds    2      ; the music lane is there (an Amiga score)
+ZmLane           ds    2      ; 1 while its state is swapped in
+MuCur            ds    2      ; the music lane: what ZmSwap trades
+MuNext           ds    2
+MuPtr            ds    2
+MuWait           ds    2
+MuLoopT          ds    2
+MuLoopOff        ds    2
+MuMus            ds    4
+MuBuf            ds    4
+ZmTk             ds    2
+ZmHx0            ds    2
+ZmHx1            ds    2
 ZmMiss           ds    2      ; beats skipped because of it
 ZmInBeat         ds    2
 ZmHB             ds    2      ; the heartbeat task is installed
@@ -4230,6 +4441,7 @@ ZmHBCnt          dw    1
                  lda   ZmLock
                  bne   :skip
                  lda   ZmCur
+                 ora   MuCur
                  beq   :out
                  lda   ZmMiss               ; the beats missed come too
                  inc   a
@@ -4237,10 +4449,20 @@ ZmHBCnt          dw    1
                  bcc   :ok
                  lda   #30
 :ok              stz   ZmMiss
+                 sta   ZmTk
                  ldx   #1
                  stx   ZmInBeat
+                 lda   ZmCur
+                 beq   :mu
+                 lda   ZmTk
                  jsr   ZmAdv
-                 stz   ZmInBeat
+:mu              lda   MuCur                ; and the music lane
+                 beq   :fatto
+                 jsr   ZmSwap
+                 lda   ZmTk
+                 jsr   ZmAdv
+                 jsr   ZmSwap
+:fatto           stz   ZmInBeat
                  bra   :out
 :skip            lda   ZmMiss
                  cmp   #30
@@ -16351,7 +16573,20 @@ PatchCredVerb    lda   zpStr
                  bra   :copia
 :ibm             lda   #MsgIIGS
                  bra   :copia
-:nomi            lda   #MsgMusica
+:nomi            lda   IsZak                ; Zak with the Amiga sounds (slot
+                 beq   :dos                 ; 127, their bank) says so
+                 lda   ZmOn
+                 beq   :dos
+                 phx
+                 phy
+                 lda   #127
+                 jsr   ZmHas
+                 ply
+                 plx
+                 bcs   :dos
+                 lda   #MsgAmiga
+                 bra   :copia
+:dos             lda   #MsgMusica
 :copia           sta   zpStr
                  lda   #^MsgIIGS
                  sta   zpStr+2
@@ -19901,6 +20136,8 @@ MsgBad           asc   'unknown opcode: '
 MsgIIGS          asc   'IIGS porting by Michele Di Paola'
                  hex   00
 MsgMusica        asc   'Ported from DOS Version'
+                 hex   00
+MsgAmiga         asc   'Ported from Amiga Version'
                  hex   00
 MsgPuntini       asc   '........................'
                  hex   00
