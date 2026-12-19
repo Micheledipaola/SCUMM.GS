@@ -201,6 +201,18 @@ def _door_sample(path=DOOR_MP3, most=1.3):
     return _pad_page(bytes(b))
 
 
+def _unroll(sample, secs, div, period=0x01C2):
+    """A looped Amiga sample played for `secs` at 1/`div` of its rate, as
+    one wave: averaged down, then repeated."""
+    x = [b - 256 if b > 127 else b for b in sample]
+    x = [sum(x[k:k + div]) / div for k in range(0, len(x) - div + 1, div)]
+    n = int(secs * BASE_FREQ / (period * div))
+    out = bytearray()
+    while len(out) < n:
+        out += _amiga_unsigned(bytes(int(round(v)) & 0xFF for v in x))
+    return _pad_page(bytes(out[:n]))
+
+
 def _synth_beep(cycles=24, n=512):
     """A short tone. More cycles = higher note at the same playback rate."""
     out = bytearray(n)
@@ -252,7 +264,8 @@ def pack_folder(folder, dest):
     entries = [(0, 0, 0, 0, 0, 0)] * NSND
     banks = [bytearray()]
     n_ok = n_skip = n_miss = 0
-    late = None
+    late = []
+    impact = None
     for i in range(min(NSND, len(idx.sounds))):
         blob = sound_blob(idx, i)
         if not blob:
@@ -271,7 +284,7 @@ def pack_folder(folder, dest):
             # a door that opens creaks: the recording goes in last, at the
             # end of the last bank, so every other sound keeps its bank and
             # page (moving them left Maniac silent on the machine)
-            late = (i, _door_sample(), round(BASE_FREQ / DOOR_HZ), 0x38)
+            late.append((i, _door_sample(), round(BASE_FREQ / DOOR_HZ), 0x38))
             wave = _synth_door()              # keeps its place in bank 0
             kind = 'once'
             period = 0x01A8
@@ -302,6 +315,12 @@ def pack_folder(folder, dest):
             if off + size > len(blob):
                 size = len(blob) - off
             wave = _pad_page(_amiga_unsigned(blob[off:off + size]))
+            if i == 56:
+                # the meteor's rumble loops on the Amiga for as long as it
+                # flies (3.2 s): unrolled at half the rate, at the end of
+                # the last bank; its old place stays as it was
+                late.append((i, _unroll(blob[off:off + size], 3.4, 2),
+                             period * 2, vol))
         if len(wave) > BANK:
             print(f'  sound {i:3d} {len(wave)} larger than a 32K bank')
             n_miss += 1
@@ -316,8 +335,8 @@ def pack_folder(folder, dest):
         if i == 57:
             period = min(period * 2, 0x2000)  # longer meteor impact
         if i == 56:
-            period = min(period * 10, 0x2000)  # one slow whoosh, not a siren
-            flags = 0
+            flags = 0  # the meteor: played once, whole, at the Amiga's rate,
+            # from its appearance; the engine raises its volume until it lands
         if i == 28:
             vol = 8  # foyer clock, much quieter
         if i == 12:
@@ -327,22 +346,30 @@ def pack_folder(folder, dest):
         if pages <= 2 and fo > 120 and i not in (8, 9, 54):
             fo = 120  # keypad / tiny SFX: ~50 ms, not 9 ms
         entries[i] = (fo, pages, flags, v8, bank, page)
+        if i == 57:
+            impact = (57, wave, None, None)
         n_ok += 1
         tag = 'door' if i in (8, 9) else kind
         print(f'  sound {i:3d} {tag:4s} {len(wave):5d} B  bank={bank} page={page}'
               f'  period=${period:04X} vol={vol}')
-    if late:
-        i, wave, period, vol = late
+    # the door last: the meteor and a copy of its impact share the last bank,
+    # so the impact needs no bank read as it lands
+    late.sort(key=lambda it: it[0] == 8)
+    if impact:
+        late.insert(1, impact)
+    for i, wave, period, vol in late:
         if len(banks[-1]) + len(wave) > BANK:
             banks.append(bytearray())
         page = len(banks[-1]) // 256
         bank = len(banks) - 1
         banks[-1].extend(wave)
-        entries[i] = (_freq_offset(period), len(wave) // 256, 0,
-                      ((vol << 2) | (vol >> 4)) & 0xFF, bank, page)
-        n_ok += 1
-        print(f'  sound {i:3d} door {len(wave):5d} B  bank={bank} page={page}'
-              f'  period=${period:04X} vol={vol}  (recorded, last)')
+        if period is None:                      # a copy: the same sound
+            entries[i] = entries[i][:4] + (bank, page)
+        else:
+            entries[i] = (_freq_offset(period), len(wave) // 256, 0,
+                          ((vol << 2) | (vol >> 4)) & 0xFF, bank, page)
+        print(f'  sound {i:3d} late {len(wave):5d} B  bank={bank} page={page}'
+              '  (at the end of the last banks)')
     hdr = bytearray(b'GSFX')
     hdr += struct.pack('<H', NSND)
     hdr += struct.pack('<H', n_ok)

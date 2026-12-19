@@ -2380,7 +2380,8 @@ StopSfx          lda   SndOn
                  stz   PlayingId
 :fine            rts
 
-SuonoTick        lda   SndWaitT
+SuonoTick        jsr   RampTick
+                 lda   SndWaitT
                  beq   :nowait
                  sec
                  sbc   Elapsed
@@ -2439,7 +2440,7 @@ PlaySfx          sta   SndWant
                  lda   SndWaitId
                  cmp   #56
                  beq   :giaatt
-                 lda   #500                 ; meteor is on screen by then
+                 lda   #300                 ; the meteor comes on screen then
                  sta   SndWaitT
                  lda   #56
                  sta   SndWaitId
@@ -2528,8 +2529,11 @@ PlayOra          jsr   StopSfx
 :due             lda   #2
                  bra   :corto
 :lunghi          lda   SndWant
+                 cmp   #56                  ; the meteor: whole, as the door
+                 beq   :intero
                  cmp   #8                   ; the door that opens: a recorded
                  bne   :nonporta            ; creak, whole, from a 16K buffer
+:intero
                  lda   FFPages
                  and   #$00FF
                  cmp   #65
@@ -2538,8 +2542,6 @@ PlayOra          jsr   StopSfx
                  bra   :corto
 :nonporta        cmp   #57                  ; impact: the body is at the end
                  beq   :coda
-                 cmp   #56
-                 beq   :coda                ; swoosh: tail of the sample, once
                  lda   FFPages
                  and   #$00FF
                  cmp   #9
@@ -2570,9 +2572,11 @@ PlayOra          jsr   StopSfx
                  lda   #$2000
                  sta   FFDoc
                  lda   SndWant
+                 cmp   #56
+                 beq   :grande
                  cmp   #8
                  bne   :buf
-                 lda   #$0006               ; 16K at $4000: no refill, no IRQ
+:grande          lda   #$0006               ; 16K at $4000: no refill, no IRQ
                  sta   FFBuf
                  lda   #$4000
                  sta   FFDoc
@@ -2581,7 +2585,12 @@ PlayOra          jsr   StopSfx
                  ldx   SfxLvl
                  jsr   ScaleVol
                  sta   FFVol
-                 stz   FFNext
+                 stz   RampOn
+                 ldx   SndWant
+                 cpx   #56
+                 bne   :piano
+                 jsr   RampVia              ; the meteor comes closer: it grows
+:piano           stz   FFNext
                  stz   FFNext+2
                  jsr   StopSfx
                  PushWord #SFXGEN
@@ -2591,6 +2600,73 @@ PlayOra          jsr   StopSfx
                  lda   SndWant
                  sta   PlayingId
                  rts
+
+* The meteor's rumble starts faint when it comes on screen and grows to its
+* full volume just before it lands (RAMPDUR frames): SetSoundVolume on its
+* generator whenever the volume has moved.
+RAMPDUR          =     190
+RampVia          sta   RampFin              ; A = the full volume
+                 lsr   a
+                 lsr   a
+                 sta   FFVol                ; a quarter to begin with
+                 xba
+                 and   #$FF00
+                 sta   RampV                ; 8.8
+                 lda   RampFin
+                 sec
+                 sbc   FFVol
+                 xba
+                 and   #$FF00
+                 sta   ProdLo
+                 stz   ProdHi
+                 lda   #RAMPDUR
+                 sta   DivB
+                 jsr   DividiW
+                 sta   RampStep
+                 lda   FFVol
+                 sta   RampLast
+                 lda   #1
+                 sta   RampOn
+                 rts
+
+RampTick         lda   RampOn
+                 beq   :fine
+                 lda   PlayingId
+                 cmp   #56
+                 bne   :basta
+                 ldx   Elapsed
+                 beq   :fine
+                 lda   RampV
+:lp              clc
+                 adc   RampStep
+                 bcs   :pieno
+                 dex
+                 bne   :lp
+                 xba
+                 and   #$00FF
+                 cmp   RampFin
+                 bcc   :metti
+:pieno           lda   RampFin
+                 stz   RampOn               ; full: leave it there
+                 bra   :scrivi
+:metti           pha
+                 lda   RampV
+                 ldx   Elapsed
+:lp2             clc
+                 adc   RampStep
+                 dex
+                 bne   :lp2
+                 sta   RampV
+                 pla
+:scrivi          cmp   RampLast             ; through the Sound Manager, which
+                 beq   :fine                ; keeps the generator's volume
+                 sta   RampLast
+                 pha
+                 PushWord #1                ; generator 1 (SFXGEN)
+                 _SetSoundVolume
+:fine2           rts
+:basta           stz   RampOn
+:fine            rts
 
 * Carry set if this click is the kid-select Start button (object 395 or 403).
 ChiStart         ldx   CurSlot
@@ -21524,6 +21600,11 @@ MusLvl           ds    2
 MusEvTick        ds    2
 VolTmp           ds    2
 CometHold        ds    2
+RampOn           ds    2
+RampV            ds    2
+RampStep         ds    2
+RampFin          ds    2
+RampLast         ds    2
 MusOneShot       ds    2
 MusSlot          ds    2
 MusLoadDuck      ds    2

@@ -245,7 +245,8 @@ fi
 # Which build this is: date and time, the commit, and a + when the sources
 # differ from it. It names a copy of the image (build/SCUMM-<id>.2mg) and
 # goes on the disk as a text file, BUILD, so a disk renamed later still says.
-BUILD_ID="$(date +%Y%m%d-%H%M)-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
+# Italian time, where the disks are tried (BUILD_TZ to change it).
+BUILD_ID="$(TZ="${BUILD_TZ:-Europe/Rome}" date +%Y%m%d-%H%M)-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo nogit)"
 git -C "$ROOT" diff --quiet HEAD -- src tools build_scumm.sh 2>/dev/null || BUILD_ID="$BUILD_ID+"
 echo "==> build $BUILD_ID"
 printf 'SCUMM.GS build %s\r' "$BUILD_ID" > stage/BUILD
@@ -277,6 +278,7 @@ else
 fi
 
 cp "$DISK" "build/SCUMM-$BUILD_ID.2mg"
+chmod a+rw "$DISK" build/SCUMM.2mg "build/SCUMM-$BUILD_ID.2mg"   # not read-only wherever it lands
 
 echo
 echo "Done: $DISK"
