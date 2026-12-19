@@ -525,6 +525,7 @@ Start            phk
                  lda   #$00E0
                  sta   UserIface
 
+                 jsr   OcAlloca             ; the object pictures (8K), before
                  jsr   CCAlloca             ; last: what is left, if anything
                  jsr   ObjAlloca
                  lda   #1                   ; the boot script
@@ -11567,6 +11568,22 @@ hDelay           jsr   FetchB
                  sta   Esito
                  rts
 
+* hDelayVar ($2B) - delayVariable: wait as many ticks as the variable
+* says, then go on (ScummVM o2_delayVariable). It was a byte skipped, so
+* a script that loops on it never gave way: the guard's object in
+* Kathmandu (room 17) waits a random time between two frames, and run
+* straight from the room's entry it held the game on "Loading..." for ever.
+hDelayVar        jsr   FetchB
+                 asl   a
+                 tax
+                 lda   Vars,x
+                 ldx   CurSlot
+                 sta   SlotDelLo,x
+                 stz   SlotDelHi,x
+                 lda   #CEDI
+                 sta   Esito
+                 rts
+
 *----- room ------------------------------------------------------------
 * It does not yield: in the original the script goes straight on, and the
 * next two instructions are nearly always the ones that set the camera.
@@ -13954,7 +13971,7 @@ RidisegnaRett    lda   Vars+VO_LIGHTS
                  lda   #1
                  sta   ClipOn
 :decod           jsr   PrepSkipCloud8
-                 jsr   DecodeRLE
+                 jsr   ObjDecode            ; DecodeRLE, or the picture kept
                  stz   SkipCloud8
 * DecodeRLE always runs the whole stream (clipping only drops the stores),
 * so SrcIdx is where this object's own mask begins. Clipping does not
@@ -13972,6 +13989,215 @@ RidisegnaRett    lda   Vars+VO_LIGHTS
                  bmi   :fine
                  brl   :lp
 :fine            rts
+
+*=======================================================================
+* ObjDecode - an object drawn whole: its picture as decoded before
+*=======================================================================
+* Some objects are animated by changing state every frame, and their
+* pictures are a pixel a run: the fire in Zak's cave (objects 275-280)
+* cost two hundred thousand cycles a frame to decode, most of the frame.
+* An object drawn whole (no clip, even column, even width) writes every
+* byte of its rectangle, so the bytes can be kept the first time and put
+* back the next: a cache of OCSIZE bytes, emptied when the room changes or
+* when it is full. SrcIdx and zpSrc are left as DecodeRLE leaves them,
+* for the mask.
+OCSIZE           =     8192
+OCMAX            =     24                   ; entries of 16 bytes
+OCBIG            =     4096                 ; larger pictures are not kept
+ObjDecode        lda   ClipOn
+                 ora   SkipCloud8
+                 ora   NoFast
+                 bne   :decodifica
+                 lda   DstX
+                 ora   BlkW
+                 and   #1
+                 beq   :pari
+:decodifica      jmp   DecodeRLE
+:pari            lda   OcOk
+                 beq   :decodifica
+                 lda   CurRoom
+                 cmp   OcRoom
+                 beq   :stanza
+                 sta   OcRoom
+                 stz   OcEnd
+                 stz   OcUsed
+:stanza          lda   BlkW
+                 lsr   a
+                 sta   OcRow
+                 lda   #0
+                 ldx   BlkH
+                 beq   :decodifica
+:mul             clc
+                 adc   OcRow
+                 cmp   #OCBIG+1
+                 bcs   :decodifica
+                 dex
+                 bne   :mul
+                 sta   OcSize
+                 ldx   #0
+:cerca           cpx   OcEnd
+                 bcs   :manca
+                 lda   OcTab,x
+                 cmp   SrcOff
+                 bne   :nx
+                 lda   OcTab+2,x
+                 cmp   zpRaw
+                 bne   :nx
+                 lda   OcTab+4,x
+                 cmp   zpRaw+2
+                 bne   :nx
+                 lda   OcTab+6,x
+                 cmp   BlkW
+                 bne   :nx
+                 lda   OcTab+8,x
+                 cmp   BlkH
+                 beq   :trovato
+:nx              txa
+                 clc
+                 adc   #16
+                 tax
+                 bra   :cerca
+
+:trovato         lda   OcTab+12,x
+                 sta   SrcIdx
+                 lda   zpRaw                ; where DecodeRLE leaves it
+                 clc
+                 adc   SrcOff
+                 sta   zpSrc
+                 sta   SrcBase
+                 lda   zpRaw+2
+                 adc   #0
+                 sta   zpSrc+2
+                 lda   OcTab+10,x
+                 stz   OcDir                ; kept -> picture
+                 jmp   OcCopia
+
+:manca           jsr   DecodeRLE
+                 lda   OcEnd
+                 cmp   #OCMAX*16
+                 bcs   :vuota
+                 lda   OcUsed
+                 clc
+                 adc   OcSize
+                 cmp   #OCSIZE+1
+                 bcc   :posto
+:vuota           stz   OcEnd                ; full: start again
+                 stz   OcUsed
+:posto           ldx   OcEnd
+                 lda   SrcOff
+                 sta   OcTab,x
+                 lda   zpRaw
+                 sta   OcTab+2,x
+                 lda   zpRaw+2
+                 sta   OcTab+4,x
+                 lda   BlkW
+                 sta   OcTab+6,x
+                 lda   BlkH
+                 sta   OcTab+8,x
+                 lda   OcUsed
+                 sta   OcTab+10,x
+                 lda   SrcIdx
+                 sta   OcTab+12,x
+                 txa
+                 clc
+                 adc   #16
+                 sta   OcEnd
+                 lda   OcUsed
+                 pha
+                 clc
+                 adc   OcSize
+                 sta   OcUsed
+                 pla
+                 ldx   #1
+                 stx   OcDir                ; picture -> kept
+                 jmp   OcCopia
+
+* OcAlloca - at start, before the cel cache takes what is left: memory
+* taken while playing may be memory GS/OS and the Sound Manager need.
+OcAlloca         stz   OcOk
+                 PushLong #OCSIZE
+                 PushWord #$C010            ; one bank: 16-bit offsets
+                 jsr   GetBlock
+                 bcs   :fine
+                 lda   BlockLo
+                 sta   OcBase
+                 lda   BlockHi
+                 sta   OcBase+2
+                 lda   #1
+                 sta   OcOk
+:fine            rts
+
+* OcCopia - A = offset in the cache; OcDir 0: cache to the picture at
+* DstX/DstY, 1: the other way. OcRow bytes a row, BlkH rows.
+OcCopia          clc
+                 adc   OcBase
+                 sta   zpSrcR
+                 lda   OcBase+2
+                 sta   zpSrcR+2
+                 lda   DstY
+                 asl   a
+                 tax
+                 lda   DstX
+                 lsr   a
+                 clc
+                 adc   RowOff,x
+                 clc
+                 adc   zpPix
+                 sta   zpDstR
+                 lda   zpPix+2
+                 sta   zpDstR+2
+                 lda   BlkH
+                 sta   OcRighe
+                 lda   OcRow                ; two bytes at a time, and the
+                 and   #$FFFE               ; odd one, if any, alone
+                 sta   OcPari
+:riga            ldy   #0
+                 lda   OcDir
+                 bne   :tienila
+                 cpy   OcPari
+                 bcs   :m1
+:metti           lda   [zpSrcR],y
+                 sta   [zpDstR],y
+                 iny
+                 iny
+                 cpy   OcPari
+                 bcc   :metti
+:m1              cpy   OcRow
+                 bcs   :avanti
+                 sep   #$20
+                 mx    %10
+                 lda   [zpSrcR],y
+                 sta   [zpDstR],y
+                 rep   #$20
+                 mx    %00
+                 bra   :avanti
+:tienila         cpy   OcPari
+                 bcs   :t1
+:tl              lda   [zpDstR],y
+                 sta   [zpSrcR],y
+                 iny
+                 iny
+                 cpy   OcPari
+                 bcc   :tl
+:t1              cpy   OcRow
+                 bcs   :avanti
+                 sep   #$20
+                 mx    %10
+                 lda   [zpDstR],y
+                 sta   [zpSrcR],y
+                 rep   #$20
+                 mx    %00
+:avanti          lda   zpSrcR
+                 clc
+                 adc   OcRow
+                 sta   zpSrcR
+                 lda   zpDstR
+                 clc
+                 adc   Pitch
+                 sta   zpDstR
+                 dec   OcRighe
+                 bne   :riga
+                 rts
 
 *=======================================================================
 * SegnaRett - mark that only this piece needs blitting to the screen
@@ -18673,6 +18899,33 @@ DecodeRLE        lda   zpRaw
                  stz   Dither
                  stz   ColX
 
+* Clipped to a piece that holds the whole of it, an object draws just as
+* unclipped: the fast loops. The fire in Zak's cave is redone every frame
+* inside its own square, and took the pixel-by-pixel way each time.
+                 lda   ClipOn
+                 sta   ClipQui
+                 beq   :clipok
+                 lda   NoFast
+                 bne   :clipok
+                 lda   DstX
+                 cmp   ClipX1
+                 bcc   :clipok
+                 clc
+                 adc   BlkW
+                 cmp   ClipX2
+                 beq   :cx
+                 bcs   :clipok
+:cx              lda   DstY
+                 cmp   ClipY1
+                 bcc   :clipok
+                 clc
+                 adc   BlkH
+                 cmp   ClipY2
+                 beq   :cy
+                 bcs   :clipok
+:cy              stz   ClipQui              ; all inside: as if not clipped
+:clipok
+
                  lda   BlkH
                  beq   :colonna
                  asl   a                    ; the tables are a word apart,
@@ -18741,7 +18994,7 @@ DecodeRLE        lda   zpRaw
 * Clipping and the Zak cloud both need a decision per pixel, and both
 * happen on small pieces: they go the slow way. Everything else - the
 * rooms, the costumes, every object drawn whole - takes the loops below.
-                 lda   ClipOn
+                 lda   ClipQui
                  ora   SkipCloud8
                  beq   :veloce
                  brl   :pixel
@@ -20789,7 +21042,7 @@ OpTab            anop
                  dw    hStartSound,hClassOf,hWalkTo,hUnlessState   ; $1C
                  dw    hStopMusic,hPutActor,hSaveLoad,hGetActY   ; $20
                  dw    hRoomEgo,hDrawObject,hVarRange,hSetState   ; $24
-                 dw    hUnless,hSetOwner,hAddInd,hUnoB   ; $28
+                 dw    hUnless,hSetOwner,hAddInd,hDelayVar   ; $28
                  dw    hAssignB,hPutInRoom,hDelay,hUnlessState   ; $2C
                  dw    hBoxFlags,hGetBit,hSetCamera,hRoomOps   ; $30
                  dw    hGetDist,hFindObject,hWalkToObj,hSetState   ; $34
@@ -20821,7 +21074,7 @@ OpTab            anop
                  dw    hStartSound,hClassOf,hWalkTo,hUnlessState   ; $9C
                  dw    hStop,hPutActor,hSaveLoad,hGetActY   ; $A0
                  dw    hRoomEgo,hDrawObject,hVarRange,hSetState   ; $A4
-                 dw    hUnless,hSetOwner,hAddInd,hUnoB   ; $A8
+                 dw    hUnless,hSetOwner,hAddInd,hDelayVar   ; $A8
                  dw    hNop,hPutInRoom,hWaitMsg,hUnlessState   ; $AC
                  dw    hBoxFlags,hGetBit,hSetCamera,hRoomOps   ; $B0
                  dw    hGetDist,hFindObject,hWalkToObj,hSetState   ; $B4
@@ -20932,6 +21185,18 @@ ClipX1           ds    2
 ClipX2           ds    2
 ClipY1           ds    2
 ClipY2           ds    2
+ClipQui          ds    2      ; DecodeRLE: clipped after all (0: the piece holds it)
+OcOk             ds    2      ; and given
+OcBase           ds    4
+OcRoom           ds    2
+OcEnd            ds    2      ; entries in use, times 16
+OcUsed           ds    2      ; bytes in use
+OcSize           ds    2
+OcRow            ds    2
+OcRighe          ds    2
+OcDir            ds    2
+OcPari           ds    2
+OcTab            ds    {OCMAX}*16
 RunNow           ds    2      ; pixels left in a fast RLE/cel run
 CelLit           ds    2      ; bit 3 of lights: 0 = grey costumes
 SlamOn           ds    2      ; SlamStanza has its bank $01 rows and its code

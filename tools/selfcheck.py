@@ -112,6 +112,24 @@ def main():
             ignore.add(S[n] & 0xFFFFFF)
             ignore.add((S[n] & 0xFFFFFF) + 1)
 
+    # The object picture cache (ObjDecode) fills only with the fast path on:
+    # its block and bookkeeping, and the direct-page pointers its copy uses
+    # (zpSrcR, zpDstR) and DecodeRLE's own (zpPix2), may differ.
+    oc = [(S[n] & 0xFFFFFF, sz) for n, sz in (('OcTab', 24 * 16), ('OcEnd', 2), ('OcUsed', 2),
+          ('OcSize', 2), ('OcRow', 2), ('OcRighe', 2), ('OcDir', 2), ('OcPari', 2),
+          ('OcRoom', 2), ('OcOk', 2), ('OcBase', 4)) if n in S]
+
+    def cache(d):
+        for a, sz in oc:
+            if a <= d < a + sz:
+                return True
+        if 'OcBase' in S and mem.w(S['OcBase'] + 2) | mem.w(S['OcBase']):
+            b = mem.l(S['OcBase']) & 0xFFFFFF
+            if b <= d < b + 8192:
+                return True
+        dp = mem.w(S['GameDP']) if 'GameDP' in S else 0
+        return dp + 0x38 <= d < dp + 0x3C or dp + 0xAA <= d < dp + 0xB2
+
     def snap():
         return bytes(mem.m), dict(cpu.__dict__)
 
@@ -158,7 +176,7 @@ def main():
                         keep = snap()
                 a_, b_ = out[0], out[1]
                 diff = np.nonzero(a_[0] != b_[0])[0]
-                diff = [d for d in diff if d not in ignore]
+                diff = [d for d in diff if d not in ignore and not cache(d)]
                 flag = (a_[2], a_[3] & 0xFFFF, a_[4] & 0xFFFF) != \
                        (b_[2], b_[3] & 0xFFFF, b_[4] & 0xFFFF)
                 nchk_local = 1
