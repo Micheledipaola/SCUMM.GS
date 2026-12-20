@@ -76,7 +76,8 @@ COLFRECCIA       =     6              ; the arrows, as in the original
 DBGTOP           =     192            ; the last row, for faults
 CRED1TOP         =     146            ; interpreter credit, just under the title
 MSGMAX           =     240
-NNOMI            =     10             ; renamed objects
+NNOMI            =     40             ; renamed objects
+NNOMISALV        =     10             ; how many the first save format holds
 INVSLOTS         =     80             ; objects that can be carried, as
 *                                     ; in the reference interpreter
 INVARENA         =     7680           ; their descriptions, packed one
@@ -20616,8 +20617,8 @@ TabDisco         dw    Vars,512
                  dw    InvTop,2
                  dw    INVBUF,7680          ; INVBUF: zpInv's block, not in here
                  dw    RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64,RunCol,64   ; the file keeps its 8192 bytes of arena; the last 512 are not held in memory
-                 dw    NomiObj,NNOMI*2
-                 dw    NomiBuf,NNOMI*24
+                 dw    NomiObj,NNOMISALV*2
+                 dw    NomiBuf,NNOMISALV*24
                  dw    CutRoom,2
                  dw    CutCursor,2
                  dw    CutCam,2
@@ -20633,6 +20634,11 @@ TabDisco         dw    Vars,512
                  dw    SlotBaseT,24
                  dw    SlotDelLo,24
                  dw    SlotDelHi,24
+* Renamed objects past the first ten: Zak renames more than that (the lit
+* lighter was lost). They go last, so a game saved before has none and
+* still loads: CaricaPos clears them when the file ends here.
+TabDiscoNomi     dw    NomiObj+{NNOMISALV*2},{NNOMI-NNOMISALV}*2
+                 dw    NomiBuf+{NNOMISALV*24},{NNOMI-NNOMISALV}*24
                  dw    0,0
 
 *=======================================================================
@@ -20717,6 +20723,16 @@ CaricaPos        jsr   ApriPosR
                  stx   DiscoIdx
                  jsr   LeggiPezzo
                  bcc   :lp
+                 lda   DiscoIdx             ; the file ends before the names
+                 cmp   #TabDiscoNomi-TabDisco+4   ; added later: an older
+                 bne   :chiudimale          ; save, they start empty
+                 ldx   #NNOMISALV*2
+:zn              stz   NomiObj,x
+                 inx
+                 inx
+                 cpx   #NNOMI*2
+                 bcc   :zn
+                 bra   :finito
 :chiudimale      jsr   ChiudiPos
                  sec
                  rts
