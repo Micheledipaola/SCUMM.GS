@@ -56,12 +56,14 @@ ROOMROWS         =     128            ; V2's play area
 BENCH            =     0              ; 1: time MVN against the slam once
 INVBUF           =     $FFFF          ; TabDisco: InvBuf, which lives at zpInv
 SLAMSIZE         =     20480          ; ROOMROWS*SCRW: the window in bank $01
+CPROVA           =     256            ; bytes CacheProva tries
 SLAMADDR         =     $012A00        ; $01:2000+ROOMOFF
 
 * The V2 screen, the way initScreens divides it: two lines of text at
 * the top, then the room, then the panel. The scripts count rows on this
 * layout, which is why they place the verbs at 152.
 ROOMTOP          =     16             ; the room starts below the speech
+PUNTMAR          =     8              ; room left around the pointer
 ROOMOFF          =     2560           ; 16*160: its first byte
 ROOMOFF2         =     2720           ; and the next row
 MSGTOP           =     0              ; the speech: two rows at the top
@@ -537,7 +539,14 @@ MainLoop         jsr   Orologio
                  jsr   SuonoTick
                  jsr   MsgTick
                  jsr   TickMusFinta
-                 jsr   RunScripts
+                 stz   FrameDue             ; will this pass be a game frame?
+                 lda   TickAcc              ; (the same test as below, with
+                 clc                        ; the step of the last frame)
+                 adc   Elapsed
+                 cmp   PassoT
+                 bcc   :nondue
+                 inc   FrameDue
+:nondue          jsr   RunScripts
                  jsr   CheckSentence
 * A game frame is not a loop iteration. Between one frame and the next,
 * V2 waits the number of ticks the game keeps in variable 25
@@ -1021,7 +1030,24 @@ SaltaScena       lda   OvrPC
                  sta   Vars+VO_OVERRIDE
                  stz   OvrPC
                  jsr   SpegniMsg            ; the line on screen is over
-                 ldx   #0                   ; every delay, not only ours:
+* Only the script of the scene goes on at once, as ScummVM's abortCutscene
+* does. This used to clear every delay and stop every walk, all through
+* the game: skipping the aliens' secret room ran out Annie's half hour,
+* the aliens' minute and the five the policeman spends at the fire. The
+* intro (boot script 1, then 108) still needs that.
+                 ldx   OvrSlot
+                 stz   SlotDelLo,x
+                 stz   SlotDelHi,x
+                 stz   SlotFrz,x
+                 lda   #1
+                 jsr   GiraScript
+                 bne   :tutti
+                 lda   #108
+                 jsr   GiraScript
+                 bne   :tutti
+                 sec
+                 rts
+:tutti           ldx   #0                   ; every delay, not only ours:
 :kdel            stz   SlotDelLo,x          ; a leftover wait would freeze
                  stz   SlotDelHi,x          ; the skip on the office frame
                  inx
@@ -2245,9 +2271,24 @@ AvviaSuono       stz   SndOn
                  lda   #2                   ; SoundStartUp refused the DP
                  sta   SndErr
                  rts
-:ok              lda   #1
+* The Control Panel's volume lives in the low nibble of $E100CA and the
+* system writes it to $C03C at its own interrupts; every write of ours to
+* the DOC puts 15 there. So on a real IIgs each note began at 15 and fell
+* to a third a beat later: the music pumped, choppy and faint (GSSquared
+* does not look at that nibble). One volume while the game runs, 15; the
+* player's own comes back in Shutdown.
+:ok              sep   #$20
+                 mx    %10
+                 ldal  $E100CA
+                 sta   VolSis
+                 ora   #$0F
+                 stal  $E100CA
+                 rep   #$20
+                 mx    %00
+                 lda   #1
                  sta   SndOn
                  rts
+VolSis           ds    2      ; the byte as it was
 
 LoadSfx          stz   SfxOn
                  stz   zpSfx
@@ -3975,6 +4016,7 @@ ZmStart0         sta   ZmNew
 * ZmChain - A = sound: read its events and start at the top. Carry set if
 * the file would not give them.
 ZmChain          sta   ZmId
+                 jsr   UpTutto
                  jsr   ZmHaltAll
                  lda   ZmId
                  jsr   ZmEntry
@@ -4243,6 +4285,8 @@ ZmTick           lda   ZmOn
                  bcc   :go
                  lda   #30                  ; real time up to half a second
 :go              sta   ZmTk
+                 lda   #UPPASSO*2
+                 jsr   UpPagine
                  lda   ZmCur
                  beq   :mu
                  lda   ZmTk
@@ -4259,6 +4303,8 @@ ZmTick           lda   ZmOn
 
 * ZmAdv - A ticks have gone by: bring the score on and fire what is due.
 ZmAdv            sta   ZmTmp
+                 jsr   UpAspetta            ; its instruments first: these ticks
+                 bcs   :rts                 ; do not count
                  lda   ZmWait
                  sec
                  sbc   ZmTmp
@@ -4273,6 +4319,8 @@ ZmAdv            sta   ZmTmp
                  dec   a
                  sta   ZmBurst
                  jsr   ZmEvent
+                 jsr   UpAspetta
+                 bcs   :rts
                  lda   ZmCur
                  bne   :more
 :rts             rts
@@ -4518,7 +4566,11 @@ ZmHBCnt          dw    1
                  beq   :out
                  lda   ZmLock
                  bne   :skip
-                 lda   ZmCur
+                 lda   UpLeft               ; the rest of a sample
+                 beq   :noup
+                 lda   #UPPASSO
+                 jsr   UpPagine
+:noup            lda   ZmCur
                  ora   MuCur
                  beq   :out
                  lda   ZmMiss               ; the beats missed come too
@@ -4686,6 +4738,16 @@ ZmExt            lda   ZmFo
 :nota            ldy   ZmPtr
                  lda   [zpMus],y
                  sta   ZxPgSz
+                 and   #$00FF               ; its table is still to come: all
+                 ora   #$0080               ; of it now
+                 cmp   UpDoc
+                 bcc   :cisei
+                 sbc   UpDoc
+                 cmp   UpLeft
+                 bcs   :cisei
+                 jsr   UpTutto
+                 ldy   ZmPtr
+:cisei           anop
                  iny
                  iny
                  lda   [zpMus],y
@@ -4707,7 +4769,7 @@ ZmExt            lda   ZmFo
                  sei
                  lda   ZxKeep
                  bne   :keep
-                 jsr   ZxHaltReg            ; it starts from the top
+                 jsr   ZxDaCapo             ; it starts from the top
 :keep
                  lda   ZxFr
                  and   #$00FF
@@ -4779,7 +4841,14 @@ ZmExt            lda   ZmFo
 * (low byte: first page, the high byte of the DOC address; high byte: how
 * many pages) and then that many 256-byte pages. Two sounds can share the
 * same region of DOC RAM, and main memory keeps nothing of it afterwards.
-ZxUpload         ldy   ZmPtr
+*
+* On the real chip every byte waits its turn, and 8K in one go, with the
+* interrupts off, took several beats away from the music (the emulators
+* write at once and never showed it). So UPPRIMA pages go now and UPPASSO
+* at every beat: two pages a beat are more than any sample plays. A score
+* (UpHold) waits for all of its instruments before its first note.
+ZxUpload         jsr   UpTutto              ; what another sound left behind
+                 ldy   ZmPtr
                  lda   [zpMus],y
                  sta   ZxFr
                  lda   ZmPtr
@@ -4788,22 +4857,57 @@ ZxUpload         ldy   ZmPtr
                  sta   ZmPtr                ; now at the data
                  clc
                  adc   zpMus
-                 sta   zpDoc
+                 sta   UpSrc
                  lda   zpMus+2
                  adc   #0
-                 sta   zpDoc+2
+                 sta   UpSrc+2
+                 lda   ZxFr
+                 and   #$00FF
+                 sta   UpDoc                ; the first page
                  lda   ZxFr
                  xba
                  and   #$00FF
-                 sta   MusTmp               ; the page count
+                 sta   UpLeft               ; the page count
                  xba                        ; ... times 256
                  clc
                  adc   ZmPtr
                  sta   ZmPtr                ; the next event follows the data
-                 lda   ZxFr
-                 and   #$00FF
-                 xba
-                 sta   ZxFr                 ; the DOC address of the first page
+                 lda   ZmLane
+                 sta   UpWho
+                 ldx   #1
+                 lda   LaneOK               ; no lanes: only scores come with
+                 beq   :punt                ; samples of theirs (Maniac)
+                 ldx   ZmLane
+:punt            stx   UpHold
+                 lda   #UPPRIMA
+                 jmp   UpPagine
+
+UPPRIMA          =     3
+UPPASSO          =     2
+UpSrc            ds    4      ; where the rest of the sample is
+UpDoc            ds    2      ; its next page in DOC RAM
+UpLeft           ds    2      ; how many are still to go
+UpHold           ds    2      ; the sound waits for them
+UpWho            ds    2      ; the lane it is in
+
+* UpTutto - all that is left, now. UpPagine - A pages of it.
+UpTutto          lda   UpLeft
+                 bne   UpPagine
+                 rts
+UpPagine         sta   UpN
+                 lda   zpDoc                ; the main loop may be using it
+                 pha
+                 lda   zpDoc+2
+                 pha
+:giro            lda   UpLeft
+                 beq   :fine
+                 lda   UpN
+                 beq   :fine
+                 dec   UpN
+                 lda   UpSrc
+                 sta   zpDoc
+                 lda   UpSrc+2
+                 sta   zpDoc+2
                  php
                  sei
                  sep   #$20
@@ -4816,7 +4920,8 @@ ZxUpload         ldy   ZmPtr
                  bmi   :w2
                  rep   #$20
                  mx    %00
-                 lda   ZxFr
+                 lda   UpDoc
+                 xba
                  sta   >$E1C03E
                  sep   #$30
                  mx    %11
@@ -4824,7 +4929,6 @@ ZxUpload         ldy   ZmPtr
                  bmi   :w3
                  lda   #$6F
                  sta   >$E1C03C
-                 ldx   MusTmp
                  ldy   #$00
 :lp              lda   >$E1C03C
                  bmi   :lp
@@ -4832,16 +4936,76 @@ ZxUpload         ldy   ZmPtr
                  sta   >$E1C03D
                  iny
                  bne   :lp
-                 inc   zpDoc+1
-                 dex
-                 bne   :lp
 :w4              lda   >$E1C03C
                  bmi   :w4
                  lda   #$0F
                  sta   >$E1C03C
                  plp
                  mx    %00
+                 inc   UpDoc
+                 dec   UpLeft
+                 lda   UpSrc
+                 clc
+                 adc   #$0100
+                 sta   UpSrc
+                 bcc   :giro
+                 inc   UpSrc+2
+                 bra   :giro
+:fine            pla
+                 sta   zpDoc+2
+                 pla
+                 sta   zpDoc
                  rts
+UpN              ds    2
+
+* UpAspetta - carry set if the sound of this lane waits for its samples.
+UpAspetta        lda   UpLeft
+                 beq   :no
+                 lda   UpHold
+                 beq   :no
+                 lda   UpWho
+                 cmp   ZmLane
+                 bne   :no
+                 sec
+                 rts
+:no              clc
+                 rts
+
+* ZxDaCapo - oscillator ZxN stops, and its next note starts from the top.
+* In free-run the DOC keeps its place when it is halted from here, and the
+* next note goes on from there: near the end of the sample, where it dies
+* at once. The scores came out all chopped on a real IIgs; GSSquared starts
+* over by itself. Halted in one-shot mode the place goes back to zero: so
+* one-shot for a moment, halted, and a scan of all the oscillators (40 us)
+* to let the chip see it. $C02E is on the slow side: a microsecond a read
+* whatever the processor runs at.
+ZxDaCapo         ldy   #$0002
+                 jsr   ZxCtl
+                 ldy   #$0003
+                 jsr   ZxCtl
+                 ldx   #48
+:l               lda   >$E1C02E
+                 dex
+                 bne   :l
+                 rts
+
+* ZxCtl - the control register of oscillator ZxN: Y and its side.
+ZxCtl            sty   ZxCt
+                 lda   ZxN
+                 and   #1
+                 asl   a
+                 asl   a
+                 asl   a
+                 asl   a
+                 ora   ZxCt
+                 pha
+                 lda   ZxN
+                 clc
+                 adc   #ZXBASE+$A0
+                 tax
+                 pla
+                 jmp   DocWr
+ZxCt             ds    2
 
 * ZxHalt - oscillator ZxN stops. ZxHaltReg: only the register.
 ZxHalt           lda   ZxN
@@ -8194,6 +8358,7 @@ StartScript      sta   ScrNo
                  lda   #VIVO
                  sta   SlotStat,x
                  stz   SlotFrz,x            ; born now: no scene froze it
+                 stz   SlotPausa,x
                  lda   #DA_POOL
                  sta   SlotWhere,x
                  lda   PoolOff
@@ -8451,7 +8616,13 @@ RunScripts       stz   Alive
                  sta   SlotDelHi,x
                  bra   :prossimo
 
-:esegui          txa
+:esegui          lda   SlotPausa,x          ; after a breakHere: only when
+                 beq   :via                 ; a game frame is due
+                 lda   FrameDue
+                 beq   :prossimo
+                 stz   SlotPausa,x
+:via             stz   SlotFuori            ; nobody is running here: a mark
+                 txa                        ; left by a room change is old
                  lsr   a
                  jsr   ExecSlot
 
@@ -8583,6 +8754,7 @@ ExecSlot         asl   a
                  stz   Esito
                  rts
 :spento          stz   SlotFuori
+                 stz   SlotUcciso
                  stz   Esito
                  rts
 
@@ -9059,7 +9231,7 @@ hAnimate         jsr   VOB1
                  cmp   #2                   ; stop walking
                  beq   :ferma
                  cmp   #3                   ; turn at once
-                 beq   :verso
+                 beq   :subito
                  cmp   #4                   ; turn slowly: same for now
                  beq   :verso
                  lda   AnimChore            ; V2: the chore is anim>>2, as-is
@@ -9078,9 +9250,13 @@ hAnimate         jsr   VOB1
 * scene: Melissa's hood on the television, the Caponian clerk's disguise
 * at the phone company, which the game lights with animateActor 24 and
 * never lights again.
+* "At once" does not stop who is walking, as in ScummVM: Zak turns on
+* himself while he walks to where the crystal lays him down. Zak only.
+:subito          lda   IsZak
+                 bne   :gira
 :verso           ldx   ActIdx
                  stz   ActMoving,x
-                 lda   AnimDir
+:gira            lda   AnimDir
                  jsr   SetFacing
 :fine            stz   Esito
                  rts
@@ -10416,12 +10592,63 @@ ProssimaTappa    lda   IsZak
                  bne   :muovi
                  lda   ActUltima,x
                  bne   :finita
-                 brl   :dritto
+* Standing on the gate already: from here straight at the goal, unless a
+* locked box lies on the way there. Zak went through the bars of the cell
+* in Kathmandu and could not come out.
+                 jsr   StradaChiusa
+                 bcc   :vadritto
+                 ldx   ActIdx
+                 stz   ActUltima,x
+                 stz   ActErr,x
+                 stz   ActMoving,x
+                 jmp   FermaPose
+:vadritto        brl   :dritto
 :finita          ldx   ActIdx
                  stz   ActMoving,x
                  rts
 :muovi           lda   #1
                  sta   ActMoving,x
+                 rts
+
+* StradaChiusa - carry set if the way from ActBox to ActBoxFin goes into a
+* locked box ($40). Zak only.
+StradaChiusa     lda   IsZak
+                 beq   :no
+                 stz   TappaGiri
+                 ldx   ActIdx
+                 lda   ActBoxFin,x
+                 cmp   #$FFFF
+                 beq   :no
+                 sta   BoxA
+                 lda   ActBox,x
+                 cmp   #$FFFF
+                 beq   :no
+:giro            sta   BoxDa
+                 cmp   BoxA
+                 beq   :no
+                 jsr   ProssimaCasella
+                 cmp   #$FFFF
+                 beq   :no
+                 cmp   BoxDa
+                 beq   :no
+                 sta   BoxProx
+                 jsr   CasellaN
+                 lda   BoxPtr
+                 clc
+                 adc   #7
+                 tay
+                 lda   [zpRaw],y
+                 and   #$0040
+                 bne   :si
+                 inc   TappaGiri
+                 lda   TappaGiri
+                 cmp   NumBox
+                 bcs   :no
+                 lda   BoxProx
+                 bra   :giro
+:si              sec
+                 rts
+:no              clc
                  rts
 
 *=======================================================================
@@ -11164,7 +11391,19 @@ hStop            lda   #FINE
                  sta   Esito
                  rts
 
-hBreak           lda   #CEDI
+* breakHere: the script waits for the next game frame. The main loop runs
+* the scripts on every pass, and a pass is much shorter than a frame, so a
+* script that counts frames this way went as fast as the drawing. Zak uses
+* the crystal and turns ten times on himself (script 123) while he walks to
+* where he will lie: he was down before he got there, too far for the bird
+* to hand him the scroll. SlotPausa holds the script until a frame is due.
+* Zak only: Maniac was played through without it.
+hBreak           lda   IsZak
+                 beq   :cedi
+                 ldx   CurSlot
+                 lda   #1
+                 sta   SlotPausa,x
+:cedi            lda   #CEDI
                  sta   Esito
                  rts
 
@@ -11469,8 +11708,18 @@ hClassOf         jsr   VOW1
 * turn it into a place in the cell, and two instructions later puts the
 * captured kid at that place - which was still the previous one, so he
 * landed in the far corner instead of next to Edna.
+* Zak's copy protection (script 15, the travel key at the airport
+* terminal, room 45) is skipped, as ScummVM does without copyProtection:
+* the trip goes on as if the code had been right.
 hStartScript     jsr   VOB1
-                 jsr   StartScript
+                 cmp   #15
+                 bne   :parti
+                 ldx   IsZak
+                 beq   :parti
+                 ldx   CurRoom
+                 cpx   #45
+                 beq   :fine
+:parti           jsr   StartScript
                  bcs   :fine
                  lda   SlotIdx
                  sta   NestSlot
@@ -13232,6 +13481,14 @@ CheckSentence    lda   #SCR_SENT
 :segna           sta   Vars+VO_VERBOK
                  lda   #SCR_SENT
                  jsr   StartScript
+                 bcs   :fine
+                 stz   SlotFuori
+* and it runs at once, as ScummVM's checkAndRunSentenceScript does: a
+* script that waits for the verb (the yak's Chew in Kathmandu) clears it
+* when it sees it, and run on the next pass the sentence script found it
+* gone, took the verb for nothing and walked Zak off ("I can't reach it").
+                 lda   SlotIdx
+                 jsr   ExecSlot
 :fine            rts
 
 *=======================================================================
@@ -13408,8 +13665,17 @@ GiraSubito       lda   NestLiv              ; a script that keeps starting
                  pha
                  lda   SlotWhere,x
                  pha
-                 lda   PC                   ; his place in the code goes back
-                 sta   SlotPC,x             ; into the slot, as updateScriptPtr
+* His place in the code goes back into the slot, as updateScriptPtr - if
+* the slot is still his. A door's script changes the room: the room kills
+* it, the entry script may put another one in its slot, and then script 5
+* came through here and wrote the door's place over it. The policeman of
+* Kathmandu went on from there, through the next object's header, and
+* VAR_EGO became $CD01: nobody to command.
+                 lda   SlotFuori
+                 bne   :nonsuo
+                 lda   PC
+                 sta   SlotPC,x
+:nonsuo          anop
 
                  stz   SlotFuori
                  lda   NestSlot
@@ -14338,12 +14604,18 @@ BlitRett         lda   DirtyN
 :fine            rts
 
 BlitUno          jsr   SottoIlPuntatore
-                 bcc   :libero
-                 _HideCursor
+                 bcs   :nascosto
+                 jsr   BlitRettReal
+* The pointer moves by interrupt, also while the rectangle is going out:
+* if it got there meanwhile, what it kept to put back is half old. Hiding
+* it puts that back, and the rectangle goes over it once more.
+                 jsr   SottoIlPuntatore
+                 bcs   :nascosto
+                 rts
+:nascosto        _HideCursor
                  jsr   BlitRettReal
                  _ShowCursor
                  rts
-:libero          jmp   BlitRettReal
 
 *=======================================================================
 * SottoIlPuntatore - does the dirty rectangle pass under the pointer?
@@ -14352,49 +14624,67 @@ BlitUno          jsr   SottoIlPuntatore
 * But that is only needed when what is about to be blitted passes under
 * it: the rectangle of a character walking on the other side of the
 * screen does not touch it.
+* _GetMouse already gives the new place while the pointer on the screen is
+* still at the old one, until the next interrupt draws it. So the test is
+* on the box that holds this place and those of the last two passes
+* (MouAX/MouBX, kept by GuardaVerbo), with PUNTMAR around for what
+* QuickDraw keeps beside the arrow, whole words each side.
 SottoIlPuntatore PushPtr PuntoMou
                  _GetMouse
-                 lda   PuntoMou             ; the vertical comes first
-                 sta   CurY
-                 lda   PuntoMou+2
-                 sta   CurX
+                 ldx   #2                   ; the horizontal, then the vertical
+:asse            lda   PuntoMou,x
+                 sta   PunMin,x
+                 sta   PunMax,x
+                 lda   MouA,x
+                 jsr   :allarga
+                 lda   MouB,x
+                 jsr   :allarga
+                 dex
+                 dex
+                 bpl   :asse
 
-                 lda   DirtyY               ; the rectangle is in coordinates
-                 clc                        ; of room: bring it all to
-                 adc   #ROOMTOP             ; screen
-                 sta   TmpW
-                 lda   CurY
-                 clc
-                 adc   #16                  ; the pointer's height
-                 cmp   TmpW
-                 bcc   :libero
-                 lda   DirtyB
-                 clc
+                 lda   DirtyY               ; the rectangle is in room
+                 clc                        ; coordinates: to the screen
                  adc   #ROOMTOP
-                 cmp   CurY
+                 sec
+                 sbc   #16+PUNTMAR          ; the pointer's height
+                 bmi   :y1
+                 cmp   PunMax
+                 beq   :y1
+                 bcs   :libero
+:y1              lda   DirtyB
+                 clc
+                 adc   #ROOMTOP+PUNTMAR
+                 cmp   PunMin
                  bcc   :libero
-
                  lda   DirtyX
                  sec
                  sbc   ScrollX
-                 bpl   :sinok
-                 lda   #0
-:sinok           sta   TmpW
-                 lda   CurX
-                 clc
-                 adc   #16
-                 cmp   TmpW
-                 bcc   :libero
-                 lda   DirtyR
+                 sec
+                 sbc   #16+PUNTMAR
+                 bmi   :x1
+                 cmp   PunMax+2
+                 beq   :x1
+                 bcs   :libero
+:x1              lda   DirtyR
                  sec
                  sbc   ScrollX
                  bmi   :libero
-                 cmp   CurX
+                 clc
+                 adc   #PUNTMAR
+                 cmp   PunMin+2
                  bcc   :libero
                  sec
                  rts
 :libero          clc
                  rts
+:allarga         cmp   PunMin,x
+                 bcs   :nonmin
+                 sta   PunMin,x
+:nonmin          cmp   PunMax,x
+                 bcc   :nonmax
+                 sta   PunMax,x
+:nonmax          rts
 
 BlitRettReal     lda   DirtyB               ; clip to what is visible
                  cmp   #ROOMROWS
@@ -14877,6 +15167,69 @@ SlamGen          lda   SlamOn
                  bcc   :tl
                  rep   #$20
                  mx    %00
+
+* An accelerator card may keep in its cache what was read from bank $E1,
+* and not see the shadow change it: the slam goes through bank $01. Then
+* QuickDraw saves the old picture under the pointer and puts it back later
+* - black rows left on the office wall, on a real IIgs. So: read some
+* words of the screen, change them through the shadow, read them again.
+* One that comes back old, and the window is copied with MVN, which writes
+* onto $E1 itself. The first row and a half of the window, read whole first.
+CacheProva       php
+                 sei
+                 sep   #$20
+                 mx    %10
+                 ldal  $00C035
+                 pha
+                 and   #$F7                 ; shadowing on, as for the slam
+                 stal  $00C035
+                 rep   #$30
+                 mx    %00
+                 ldx   #CPROVA-2
+:prendi          ldal  $E10000+SLAMADDR-$10000,x
+                 sta   CopiaCP,x
+                 dex
+                 dex
+                 bpl   :prendi
+                 ldx   #CPROVA-2
+:cambia          lda   CopiaCP,x
+                 eor   #$FFFF
+                 tay
+                 sep   #$20
+                 mx    %10
+                 stal  $00C005              ; bank $00 writes go to bank $01
+                 rep   #$20
+                 mx    %00
+                 tya
+                 stal  SLAMADDR-$10000,x
+                 sep   #$20
+                 mx    %10
+                 stal  $00C004
+                 rep   #$20
+                 mx    %00
+                 dex
+                 dex
+                 bpl   :cambia
+                 ldx   #CPROVA-2
+:guarda          lda   CopiaCP,x
+                 eor   #$FFFF
+                 sta   TmpW
+                 ldal  $E10000+SLAMADDR-$10000,x
+                 cmp   TmpW
+                 beq   :vero
+                 stz   SlamOn
+:vero            lda   CopiaCP,x            ; and back as it was
+                 stal  $E10000+SLAMADDR-$10000,x
+                 dex
+                 dex
+                 bpl   :guarda
+                 sep   #$20
+                 mx    %10
+                 pla
+                 stal  $00C035
+                 rep   #$30
+                 mx    %00
+                 plp
                  rts
 
 * Copied by SlamGen, never run here. DBR is still the program bank
@@ -15599,6 +15952,8 @@ hDueB            jsr   VOB1
 
 * setActorElevation ($3D): how far above the floor the actor is drawn.
 * Zak's dream parks the alien in the cloud with this, then drops him.
+* $7D/$FD take it from a variable. They were read and thrown away: the
+* bird at Lima flew off at 10 and never came back down to the feeder.
 hSetElev         jsr   VOB1
                  sta   ActNo
                  jsr   VOB2
@@ -16966,12 +17321,21 @@ DrawVerbiSoli    stz   VerbIdx
 * (verbs on, sentence off). Those lines stay up after loadRoom(51/55/49);
 * room 58 is only the starfield before Var[60] unblocks them. SEC = do
 * not light. Maniac never takes this path.
+* Zak in an animal's mind has verbs alone too (Chew, Poop), and those do
+* light: there "To Zak", verb 30, is on the panel.
 CredNoHover      lda   IsZak
                  beq   :no
                  lda   UserIface
                  and   #$00E0
                  cmp   #$0080
                  bne   :no
+                 ldx   #NVERBS*2-2
+:cerca           lda   VerbId,x
+                 cmp   #30
+                 beq   :no
+                 dex
+                 dex
+                 bpl   :cerca
                  sec
                  rts
 :no              clc
@@ -17296,7 +17660,21 @@ DrawInv          lda   UserIface
 
 * Two rows by two columns, as in the DOS version: on the left from 0 to
 * 17 characters, on the right from 22 to 39, and the two arrows between.
-DrawInvReal      stz   InvVisti
+* The window may be further down than this list goes: Zak has scrolled to
+* the crystal, at the bottom, and now it is the bird who carries things,
+* the scroll alone. It was drawn above the window, that is never. The
+* window comes back to the last pair, as far as the arrows can take it.
+DrawInvReal      jsr   ContaInv
+                 dec   a                    ; the last place: how many, less
+                 dec   a                    ; four, up to an even number
+                 dec   a
+                 bpl   :pari
+                 lda   #0
+:pari            and   #$FFFE
+                 cmp   InvOff
+                 bcs   :invok
+                 sta   InvOff
+:invok           stz   InvVisti
                  stz   InvQuanti
                  stz   InvIdx
 :lp              ldx   InvIdx
@@ -17579,8 +17957,16 @@ VerboInPunto     stz   VerbIdx
 * Returns in A the verb's index plus one, and zero if the pointer is not
 * touching any: that way the caller compares it with the previous one and
 * redraws the panel only when it really changes.
-GuardaVerbo      PushPtr PuntoMou
+GuardaVerbo      lda   MouA                 ; where it was one pass ago is two
+                 sta   MouB                 ; passes ago now (SottoIlPuntatore)
+                 lda   MouA+2
+                 sta   MouB+2
+                 PushPtr PuntoMou
                  _GetMouse
+                 lda   PuntoMou
+                 sta   MouA
+                 lda   PuntoMou+2
+                 sta   MouA+2
                  lda   PuntoMou             ; in IIGS points the vertical
                  sta   PtoY                 ; the vertical comes first
                  lda   PuntoMou+2
@@ -17903,6 +18289,7 @@ UccidiLocali     ldx   #0
                  bne   :avanti
                  lda   #1                   ; then it must stop at once
                  sta   SlotUcciso
+                 sta   SlotFuori            ; and its slot is anybody's now
                  lda   CutLiv               ; its endCutscene will never run:
                  beq   :avanti              ; without this ESC would never quit again
                  dec   CutLiv
@@ -17947,6 +18334,7 @@ ChangeRoom       pha                        ; new room
                  bne   :avanti
                  lda   #1                   ; then it must stop at once
                  sta   SlotUcciso
+                 sta   SlotFuori            ; and its slot is anybody's now
 :avanti          inx
                  inx
                  cpx   #SLOTS*2
@@ -18000,10 +18388,10 @@ ChangeRoom       pha                        ; new room
 * otherwise the library shows one lit frame, then goes dark.
                  ldy   #$1A
                  lda   [zpRaw],y
-                 beq   :fine
+                 beq   :cinque
                  sta   EnterOff
                  jsr   FreeSlot
-                 bcs   :fine
+                 bcs   :cinque
                  sta   NestSlot
                  asl   a
                  tax
@@ -18019,6 +18407,16 @@ ChangeRoom       pha                        ; new room
                  sta   SlotDelHi,x
                  lda   EnterOff
                  sta   SlotPC,x
+                 jsr   GiraSubito
+* Then script 5, here and now, at every change of room and not only when
+* the player walks through a door: startScene does. It puts the characters
+* back in the pose the game remembers (script 150), which assembling them
+* again has just lost: Zak lying in Kathmandu after the secret room.
+:cinque          lda   #SCR_ENTRA
+                 jsr   StartScript
+                 bcs   :fine
+                 lda   SlotIdx
+                 sta   NestSlot
                  jsr   GiraSubito
 :fine            stz   InCarico
                  rts
@@ -19639,16 +20037,12 @@ DrawStr          ldy   #0
 *=======================================================================
 * DrawMsg - the panel below: the game's message and the credit line
 *=======================================================================
-DrawMsg          PushPtr PuntoMou
-                 _GetMouse
-                 lda   PuntoMou             ; Y first
-                 cmp   #ROOMTOP+8
-                 bcs   :libero              ; pointer is in the room
-                 _HideCursor
+* The pointer is hidden wherever it is: writing two rows of text is long,
+* and it can get up here meanwhile (see BlitUno).
+DrawMsg          _HideCursor
                  jsr   DrawMsgReal
                  _ShowCursor
                  rts
-:libero          jmp   DrawMsgReal
 
 DrawMsgReal      stz   FillStart            ; the two rows at the top
                  lda   #ROOMOFF
@@ -20234,6 +20628,17 @@ Shutdown         jsr   ZmHBOff
                  PushWord #$FFFF
                  _FFStopSound
                  _SoundShutDown
+                 sep   #$20
+                 mx    %10
+                 ldal  $E100CA
+                 and   #$F0
+                 sta   VolSis+1
+                 lda   VolSis
+                 and   #$0F
+                 ora   VolSis+1
+                 stal  $E100CA
+                 rep   #$20
+                 mx    %00
 :nosnd           _EMShutDown
                  _QDShutDown
                  _MTShutDown
@@ -21079,7 +21484,7 @@ OpTab            anop
                  dw    hLights,hGetCostume,hLoadRoom,hRoomOps   ; $70
                  dw    hGetDist,hFindObject,hWalkToObj,hClearState   ; $74
                  dw    hUnless,hSentence,hVerbOps,hGetBox   ; $78
-                 dw    hIsSound,hDueB,hWalkTo,hUnlessState   ; $7C
+                 dw    hIsSound,hSetElev,hWalkTo,hUnlessState   ; $7C
                  dw    hBreak,hPutActor,hStartMusic,hActorRoom   ; $80
                  dw    hUnless,hDrawObject,hResB,hSetState   ; $84
                  dw    hUnless,hFaceActor,hMoveInd,hObjPrep   ; $88
@@ -21111,7 +21516,7 @@ OpTab            anop
                  dw    hLights,hGetCostume,hLoadRoom,hRoomOps   ; $F0
                  dw    hGetDist,hFindObject,hWalkToObj,hClearState   ; $F4
                  dw    hUnless,hSentence,hVerbOps,hGetBox   ; $F8
-                 dw    hIsSound,hDueB,hWalkTo,hUnlessState   ; $FC
+                 dw    hIsSound,hSetElev,hWalkTo,hUnlessState   ; $FC
 
 * The EGA palette: its values 0, 85, 170 and 255 become 0, 5, 10 and 15
 * on the IIGS with nothing lost.
@@ -21215,6 +21620,7 @@ OcPari           ds    2
 OcTab            ds    {OCMAX}*16
 RunNow           ds    2      ; pixels left in a fast RLE/cel run
 CelLit           ds    2      ; bit 3 of lights: 0 = grey costumes
+CopiaCP          ds    CPROVA               ; CacheProva: the screen words it changes
 SlamOn           ds    2      ; SlamStanza has its bank $01 rows and its code
 SlamSv           ds    2      ; the real stack, while S walks the screen
 SlamS            ds    2      ; where the slam stack has got to
@@ -21557,6 +21963,10 @@ HoverNow         ds    2
 BestArea         ds    2
 PtoX             ds    2                    ; the point to look for a verb at
 PtoY             ds    2
+MouA             ds    4                    ; the pointer one pass ago
+MouB             ds    4                    ; and two (SottoIlPuntatore)
+PunMin           ds    4                    ; the box around the three places
+PunMax           ds    4
 PuntoMou         ds    4                    ; where the IIGS writes the pointer
 TmpW2            ds    2
 NameLen          ds    2
@@ -21777,10 +22187,10 @@ InvHotT          ds    2
 MouseSave        ds    2
 PanDirty         ds    2
 TickAcc          ds    2
+FrameDue         ds    2      ; RunScripts: a game frame is due this pass
+SlotPausa        ds    SLOTS*2   ; the slot stopped at a breakHere
 CercaX           ds    2
 CercaY           ds    2
-CurX             ds    2
-CurY             ds    2
 VicinoChi        ds    2
 VicinoQ          ds    2
 VicinoIdx        ds    2

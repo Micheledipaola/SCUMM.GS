@@ -179,14 +179,50 @@ class Alloc:
         raise ValueError('music: no room in DOC RAM for a %d-byte table' % table)
 
 
+BASS_GAIN = 1.6         # the bass instruments' volume, 4 dB up
+
+
+def bass(x, rate):
+    """Is it a bass: more than half of its power below 150 Hz at this rate?"""
+    if len(x) < 64:
+        return False
+    p = np.abs(np.fft.rfft((x - x.mean()) * np.hanning(len(x)), 65536)) ** 2
+    f = np.fft.rfftfreq(65536, 1.0 / rate)
+    return p[f < 150].sum() > 0.5 * p.sum()
+
+
+def rich(x, rate, wrap):
+    """A bass for a small speaker: the IIgs's own gives nothing back at 50-110 Hz,
+    so louder would not help. Bent hard, the wave gets the harmonics above it,
+    and the ear hears the note they belong to. The bend follows the note's own
+    level, or it would stop as the note dies away. wrap: x is a loop."""
+    w = max(8, int(rate / 45))                  # one turn of the lowest note
+    pad = np.pad(x, 2 * w, mode='wrap' if wrap and len(x) >= 2 * w else 'edge')
+    env = np.sqrt(np.convolve(pad ** 2, np.ones(w) / w, 'same')) * 1.5
+    env = np.convolve(env, np.ones(w) / w, 'same')[2 * w:2 * w + len(x)]
+    u = x / (env + np.abs(x).max() * 0.02)
+    s = np.tanh(6 * (u + 0.25))                 # odd harmonics, and by its lean even ones
+    r = np.abs(np.clip(u, -1.2, 1.2))           # the octave above, and its own
+    y = env * (0.25 * u + 0.45 * s + 0.55 * np.tanh(5 * (r - 0.6)))
+    if rate > 3600:                             # no buzz over the note
+        sos = signal.butter(2, 1500, 'lowpass', fs=rate, output='sos')
+        n = len(y)
+        z = np.concatenate([y, y, y]) if wrap else np.pad(y, 200, mode='edge')
+        y = signal.sosfiltfilt(sos, z)[n:2 * n] if wrap else signal.sosfiltfilt(sos, z)[200:200 + n]
+    y = y - y.mean()
+    return y * 126.0 / np.abs(y).max()
+
+
 def instruments(m, ops):
     """Instrument n -> dict(kind, attack/loop tables), and the upload events."""
     d, smp0 = m.d, m.samp
     need = {}                                   # instrument -> samples a note can reach
+    rates = {}
     for op in ops:
         if op[1] == 'start':
             n, rate, dur = op[3], op[4], op[6]
             need[n] = max(need.get(n, 0), int(rate * dur / 60) + 1)
+            rates.setdefault(n, []).append(rate)
     al = Alloc()
     made, out, ups = {}, {}, []
     order = sorted(need, key=lambda n: -m.instrument(n)[1])
@@ -198,9 +234,24 @@ def instruments(m, ops):
             continue
         x = np.frombuffer(bytes(d[smp0 + off:smp0 + off + ln]), np.int8).astype(np.float64)
         lx = np.frombuffer(bytes(d[smp0 + loff:smp0 + loff + llen]), np.int8).astype(np.float64)
+        low = bass(x[:min(ln, need[n])], float(np.median(rates[n])))
+        if low:
+            hz = float(np.median(rates[n]))
+            x = rich(x, hz, llen >= ln)
+            if llen > 2 and loff >= off and loff + llen <= off + ln:
+                lx = x[loff - off:loff - off + llen]    # the attack and its loop as one
+            elif llen > 2:
+                lx = rich(lx, hz, True)
         if llen <= 2:                           # plays once: the sample and a zero
             use = min(ln, need[n])
-            pcm = _pcm(x[:use]) + b'\x00'
+            # The DOC skips bytes when a note goes faster than its scan (26 kHz):
+            # a single zero can be missed on the real chip, which then plays
+            # what lies after it. Fill the last page with zeros, four at least.
+            room = -use % 256
+            if room < 4:
+                use -= 4 - room
+                room = 4
+            pcm = _pcm(x[:use]) + b'\x00' * room
             t = _pow2(len(pcm))
             p = al.get(t, len(pcm))
             ins = dict(kind='once', a=(p, _code(t), 1.0))
@@ -219,6 +270,7 @@ def instruments(m, ops):
             ins = dict(kind='attack', a=(p, _code(t), 1.0), l=(lp, _code(lt), sc), alen=ln)
             ups.append((p, pcm))
             ups.append((lp, lpcm))
+        ins['gain'] = BASS_GAIN if low else 1.0
         made[key] = out[n] = ins
     events = []
     ups.sort()
@@ -261,15 +313,18 @@ def compile(blob, args, timers=(), volume=1.0):
     timers: (frame, value) music-timer events the scripts wait for."""
     m, ops, end, loop = run(bytes(blob), args)
     ins, ups = instruments(m, ops)
+    if any(x['gain'] > 1 for x in ins.values()):
+        volume *= 0.88                          # room for the bass: no clipping
     body = loop[0] if loop else None
     evs = [(0, u, -1) for u in ups]
     last = {}
 
-    def byte(v):
-        return max(0, min(255, int(round(VOL_FULL * volume * v / 63.0))))
+    def byte(v, n):
+        return max(0, min(255, int(round(VOL_FULL * volume * ins[n]['gain'] * v / 63.0))))
+    on = {}                                     # Paula channel -> its instrument
 
-    def vol(t, o, v):
-        b = byte(v)
+    def vol(t, o, v, n):
+        b = byte(v, n)
         if last.get(o) != b:
             last[o] = b
             evs.append((t, _vol(o, b)))
@@ -286,14 +341,15 @@ def compile(blob, args, timers=(), volume=1.0):
         if kind == 'start':
             n, rate, v = op[3], op[4], op[5]
             it = ins[n]
-            b = byte(v)
+            on[ch] = n
+            b = byte(v, n)
             # the note's own volume step when the table has this volume
             st = STEPS.index(b) if b in STEPS else 14
             evs.append((t, _note(o, it['l' if it['kind'] == 'loop' else 'a'], rate, step=st)))
             last[o] = STEPS[st]
-            vol(t, o, v)
+            vol(t, o, v, n)
         elif kind == 'vol':
-            vol(t, o, op[3])
+            vol(t, o, op[3], on[ch])
         elif kind == 'stop':
             if not any(q[0] == t and q[1] == 'start' and q[2] == ch for q in ops_at.get(t, ())):
                 evs.append((t, S.halt_event(o)))
@@ -308,7 +364,7 @@ def compile(blob, args, timers=(), volume=1.0):
             nxt = [t for t, c in marks if c == ch and t > t0]
             if (not nxt or nxt[0] > tk) and tk < (loop[1] if loop else end) \
                     and (body is None or (t0 > body) == (tk > body)):
-                vs = [byte(q[5] if q[1] == 'start' else q[3]) for q in ops
+                vs = [byte(q[5] if q[1] == 'start' else q[3], op[3]) for q in ops
                       if q[2] == ch and q[1] in ('start', 'vol') and t0 <= q[0] <= tk]
                 b = vs[-1]
                 st = STEPS.index(b) if b in STEPS else 14

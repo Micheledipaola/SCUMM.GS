@@ -226,7 +226,7 @@ def pcjr_slots(ev):
     return [s for s in slots if s[2] is not None]
 
 
-def snore_breaths(path, ev, step=8):
+def snore_breaths(path, ev, step=5):
     """The PCjr snore's breaths, each one replaced by one from the recording,
     starting where the PCjr one starts and never running past it. Every
     breath is loaded into the same 8 KB table when its turn comes (the
@@ -285,8 +285,9 @@ AMIGA_ONCE = (0xD0, 4096)
 AMIGA_LOOP = (0xE0, 8192)
 
 
-# The Amiga effects, louder still after listening: 3.5 dB over volume step 1
-# (122), past the top of the step table, so they go as a DOC volume byte.
+# The Amiga effects near the top of the DOC's scale: on a real IIgs (one
+# oscillator is a thirty-fourth of the output) the old 183 was faint, though
+# not in the emulators. Past the step table, so they go as a volume byte.
 AMIGA_FULL = int(round(122 * 10 ** (3.5 / 20)))
 
 
