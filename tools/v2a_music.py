@@ -179,7 +179,7 @@ class Alloc:
         raise ValueError('music: no room in DOC RAM for a %d-byte table' % table)
 
 
-BASS_GAIN = 1.6         # the bass instruments' volume, 4 dB up
+BASS_GAIN = 1.2         # the bass instruments' volume, 1.5 dB up
 
 
 def bass(x, rate):
@@ -314,7 +314,7 @@ def compile(blob, args, timers=(), volume=1.0):
     m, ops, end, loop = run(bytes(blob), args)
     ins, ups = instruments(m, ops)
     if any(x['gain'] > 1 for x in ins.values()):
-        volume *= 0.88                          # room for the bass: no clipping
+        volume *= 0.93                          # room for the bass: no clipping
     body = loop[0] if loop else None
     evs = [(0, u, -1) for u in ups]
     last = {}
