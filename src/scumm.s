@@ -12687,7 +12687,11 @@ hClearState      lda   Op
                  lda   StBit
                  cmp   #$FFF7               ; it was bit 8, inverted
                  bne   :basta
-                 jsr   AggiornaOggetto
+                 lda   Scia                 ; the dream girl's copies go now
+                 beq   :niente
+                 sta   DaComporre
+                 stz   Scia
+:niente          jsr   AggiornaOggetto
 :basta           stz   Esito
                  rts
 
@@ -15408,7 +15412,19 @@ hDrawObject      jsr   VOW1
 * A new position. The picture is still at the old one: rub that
 * out before the coordinates change, or the dream stamps a copy
 * of the girl (and of Zak, and of the hat) at every step.
+* The girl walking in (697) is the exception: the original rubs nothing
+* out, and there the copies are the scene - five of her in a row, until
+* the next clearState08 has the room drawn again (hClearState).
+* The copies live in zpObj: with NoFast, or no memory for zpObj, whoever
+* is redrawn near them wipes some. The scene goes on all the same.
+                 lda   IsZak
+                 beq   :togli
                  lda   DrawObj
+                 cmp   #697
+                 bne   :togli
+                 sta   Scia
+                 bra   :solopos
+:togli           lda   DrawObj
                  sta   ObjNo
                  jsr   GetObjState
                  sta   TmpW
@@ -21693,6 +21709,7 @@ FineCopia        ds    2
 DistQ            ds    2      ; the x difference, while y is measured
 BuioStato        ds    2      ; how it was lit last time
 DaComporre       ds    2      ; the room is decoded but not composed
+Scia             ds    2      ; the dream girl has left copies behind her
 DbgIdx           ds    2      ; the slot the debug line is at
 DbgObjN          ds    2      ; room object count while listing lit ones
 MaskSrc          ds    2      ; where the room's own mask begins
