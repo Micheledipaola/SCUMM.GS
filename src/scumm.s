@@ -18265,34 +18265,6 @@ DueCifre         ldx   #'0'
                  rts
 
 *=======================================================================
-* HoldSeLogo - keep Zak's title card (bed / Lucasfilm copyright)
-*=======================================================================
-* MACHINE_SPEED is 80 so the long dream runs, but that same flag skips
-* the delay(180) before leaving room 55. The copyright has just been
-* drawn; without a pause here SpegniScena paints "Loading..." over it.
-HoldSeLogo       lda   IsZak
-                 beq   :no
-                 lda   CurRoom
-                 cmp   #51                  ; pan onto the title
-                 beq   :hold
-                 cmp   #55                  ; copyright objects 756-760
-                 bne   :no
-:hold            PushLong #0
-                 _GetTick
-                 PullLong Tick
-                 lda   Tick
-                 sta   TmpW
-:lp              PushLong #0
-                 _GetTick
-                 PullLong Tick
-                 lda   Tick
-                 sec
-                 sbc   TmpW
-                 cmp   #240                 ; four seconds
-                 bcc   :lp
-:no              rts
-
-*=======================================================================
 * ChangeRoom - A = room number
 *=======================================================================
 * UccidiLocali - the scripts that belong to a room die with it
@@ -18320,7 +18292,6 @@ ChangeRoom       pha                        ; new room
                  beq   :noex                ; first room: nothing to leave
                  cmp   1,s
                  beq   :noex
-                 jsr   HoldSeLogo           ; keep the Lucas card a moment
                  jsr   EseguiUscita         ; EXCD while the old file is still here
                  lda   PlayingId            ; foyer clock must not follow you
                  cmp   #28
